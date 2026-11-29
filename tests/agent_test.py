@@ -1790,6 +1790,150 @@ def testAgentNuclei_whenMissingSriMatchesApplicationPage_shouldReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_generic_tokens_fp.json"
+)
+def testAgentNuclei_whenGenericTokensMatchesBenignDataField_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `generic-tokens` template fires on any field whose name contains a token-like
+    word with a 10+ character value, so a benign JSON data field naming a resource identifier
+    (e.g. `"image_key":"nuds_flags_morocco"`) is reported as a "Generic Token". Such a value is a
+    lowercase snake_case identifier, not a credential, so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_generic_tokens_real.json"
+)
+def testAgentNuclei_whenGenericTokensMatchesCredentialValue_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine credential value (uppercase, dots, base64 — not a snake_case identifier) must
+    still be reported: the generic-tokens suppression only covers benign lowercase
+    underscore-separated resource identifiers."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk_test_abcdefghijklmnop",
+        "sk_live_abcdefghijklmnop",
+        "rk_live_abcdefghijklmnop",
+        "pk_live_abcdefghijklmnop",
+        "ghp_abcdefghijklmnop",
+        "github_pat_abcdefghijklmnop",
+        "glpat-abcdefghijklmnop",
+        "xoxb-abcdefghijklmnop",
+        "AKIAABCDEFGHIJKLMNOP",
+        "eyJabcdef.abcdef",
+        "SG.abcdef.abcdef",
+        "super_secret_passw0rd",
+        "super_secret_password",
+        "unknown_resource_name",
+    ],
+)
+def testGenericTokens_whenCredentialOrUnknownIdentifier_shouldKeepFinding(
+    value: str,
+) -> None:
+    """Token prefixes and password-like identifiers must remain reportable."""
+    result = {"template-id": "generic-tokens", "extracted-results": [f'key":"{value}"']}
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is False
+
+
+@pytest.mark.parametrize(
+    "value", ["nuds_flags_morocco", "NUDS_FLAGS_MOROCCO", "Nuds_Flags_Morocco"]
+)
+def testGenericTokens_whenKnownFlagResource_shouldSuppressRegardlessOfCase(
+    value: str,
+) -> None:
+    """Known flag identifiers are benign in either body case."""
+    result = {"template-id": "generic-tokens", "extracted-results": [f'key":"{value}"']}
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is True
+
+
+@pytest.mark.parametrize(
+    "other", ['password":"super_secret_passw0rd"', "unparseable", None]
+)
+def testGenericTokens_whenMixedExtraction_shouldKeepFinding(other: str | None) -> None:
+    """One benign extraction cannot hide credentials or an unparseable match."""
+    result = {
+        "template-id": "generic-tokens",
+        "extracted-results": ['key":"nuds_flags_morocco"', other],
+    }
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is False
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_429_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesErrorResponse_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template reports the absence of a security
+    header whatever the HTTP status. A 429 rate-limit/error page served by the edge (not the
+    application) does not reflect the application's header posture, so a missing header on it is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_200.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A successful 2xx application page that omits a security header must still be reported: the
+    http-missing-security-headers suppression only covers error responses."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_weak_hsts_duplicate_fp.json",
 )
