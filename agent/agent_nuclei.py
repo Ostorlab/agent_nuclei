@@ -171,6 +171,14 @@ KNOWN_CREDENTIAL_PREFIXES = (
 )
 BENIGN_FLAG_RESOURCE_RE = re.compile(r"nuds_flags_[a-z]+", re.IGNORECASE)
 
+# The upstream http-missing-security-headers template reports the absence of a security header
+# (content-security-policy, strict-transport-security, ...) whenever the header is absent from the
+# response, whatever the HTTP status. An error/rate-limit page (4xx/5xx, e.g. 429) is served by the
+# edge/CDN rather than by the application, so a missing header on it does not reflect the
+# application's header posture and the finding is a false positive. The suppression is scoped to
+# error responses; a successful (2xx) application page keeps its finding reported.
+HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -554,6 +562,53 @@ def _is_generic_tokens_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     return True
 
 
+def _extract_status_code(response: str) -> int | None:
+    """Extract the HTTP status code from a raw HTTP response status line.
+
+    Args:
+        response: The raw HTTP response captured by nuclei, whose first line is the status
+            line, e.g. `HTTP/1.1 429 Too Many Requests`.
+
+    Returns:
+        The status code, or None when no status line can be parsed.
+    """
+    for line in response.splitlines():
+        if line == "":
+            continue
+        match = re.match(r"HTTP/\d(?:\.\d+)?\s+(\d{3})", line)
+        return int(match.group(1)) if match is not None else None
+    return None
+
+
+def _is_http_missing_security_headers_error_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-security-header finding matched an error response.
+
+    The upstream http-missing-security-headers template reports the absence of a security header
+    (e.g. content-security-policy) whenever the header is absent, whatever the HTTP status. An
+    error/rate-limit page (4xx/5xx, e.g. 429) is served by the edge/CDN rather than by the
+    application, so a missing header on it does not reflect the application's header posture and
+    the finding is a false positive. Only an error response is suppressed; a successful (2xx)
+    application page keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on an error page.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    status_code = _extract_status_code(response)
+    if status_code is None:
+        return False
+    return status_code >= 400
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -755,6 +810,12 @@ class AgentNuclei(
                 if _is_generic_tokens_false_positive(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping generic-tokens false positive on benign identifier `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_http_missing_security_headers_error_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on error response `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
