@@ -151,6 +151,26 @@ MISSING_SRI_TEMPLATE_ID = "missing-sri"
 AWS_WAF_ACTION_HEADER = "x-amzn-waf-action"
 AWS_WAF_INTERSTITIAL_ACTIONS = {"captcha", "challenge"}
 
+# The generic-tokens template also matches ordinary resource names such as
+# image_key="nuds_flags_morocco". Identifier shape alone cannot distinguish a
+# password from a resource, so only this known flag-resource namespace is benign.
+# Keep credential prefixes reportable before checking the resource pattern.
+GENERIC_TOKENS_TEMPLATE_ID = "generic-tokens"
+KNOWN_CREDENTIAL_PREFIXES = (
+    "sk_test_",
+    "sk_live_",
+    "rk_live_",
+    "pk_live_",
+    "ghp_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "akia",
+    "eyj",
+    "sg.",
+)
+BENIGN_FLAG_RESOURCE_RE = re.compile(r"nuds_flags_[a-z]+", re.IGNORECASE)
+
 # The upstream http-missing-security-headers template reports the absence of a security header
 # (content-security-policy, strict-transport-security, ...) whenever the header is absent from the
 # response, whatever the HTTP status. An error/rate-limit page (4xx/5xx, e.g. 429) is served by the
@@ -494,6 +514,54 @@ def _is_s3_detect_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     return not has_s3_marker
 
 
+def _extracted_token_value(extracted: str) -> str | None:
+    """Return the value part of an extracted `key:value` / `key=value` token match.
+
+    Args:
+        extracted: An entry of the `extracted-results` list, e.g. `key":"nuds_flags_morocco"`.
+
+    Returns:
+        The text after the first `:` or `=` separator, with surrounding quotes stripped,
+        or None when no separator is present.
+    """
+    separator_index = len(extracted)
+    for separator in (":", "="):
+        index = extracted.find(separator)
+        if index != -1:
+            separator_index = min(separator_index, index)
+    if separator_index == len(extracted):
+        return None
+    return extracted[separator_index + 1 :].strip("'\" \t\r\n") or None
+
+
+def _is_generic_tokens_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Suppress only known flag-resource identifiers, preserving credential-like values.
+
+    Every extraction must parse and match the known resource namespace. Unknown
+    identifiers and known credential prefixes remain reportable regardless of case.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True only when every extracted value is a known flag-resource identifier.
+    """
+    if nuclei_data_dict.get("template-id") != GENERIC_TOKENS_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return False
+    for result in extracted_results:
+        if not isinstance(result, str):
+            return False
+        value = _extracted_token_value(result)
+        if value is None or value.lower().startswith(KNOWN_CREDENTIAL_PREFIXES):
+            return False
+        if BENIGN_FLAG_RESOURCE_RE.fullmatch(value) is None:
+            return False
+    return True
+
+
 def _extract_status_code(response: str) -> int | None:
     """Extract the HTTP status code from a raw HTTP response status line.
 
@@ -736,6 +804,12 @@ class AgentNuclei(
                 if _is_s3_detect_false_positive(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping s3-detect false positive on non-S3 error page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_generic_tokens_false_positive(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping generic-tokens false positive on benign identifier `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
