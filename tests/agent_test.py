@@ -1787,3 +1787,51 @@ def testAgentNuclei_whenMissingSriMatchesApplicationPage_shouldReport(
         "Missing Subresource Integrity"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_429_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesErrorResponse_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template reports the absence of a security
+    header whatever the HTTP status. A 429 rate-limit/error page served by the edge (not the
+    application) does not reflect the application's header posture, so a missing header on it is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_200.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A successful 2xx application page that omits a security header must still be reported: the
+    http-missing-security-headers suppression only covers error responses."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
