@@ -151,6 +151,15 @@ MISSING_SRI_TEMPLATE_ID = "missing-sri"
 AWS_WAF_ACTION_HEADER = "x-amzn-waf-action"
 AWS_WAF_INTERSTITIAL_ACTIONS = {"captcha", "challenge"}
 
+# The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
+# max-age is below one year (its matcher regex only accepts max-age < 31536000). Per RFC 6797
+# section 8.4 a user agent processes only the FIRST Strict-Transport-Security header field, so a
+# response that pairs a compliant one-year header with a later, weaker duplicate has an effective
+# policy of one year and is not weak. Such a finding is suppressed only when the first header's
+# max-age is one year or more; a genuinely weak first header keeps its finding reported.
+WEAK_HSTS_DETECT_TEMPLATE_ID = "weak-hsts-detect"
+ONE_YEAR_SECONDS = 31536000
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -486,6 +495,71 @@ def _is_s3_detect_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     return not has_s3_marker
 
 
+def _extract_sts_header_values(response: str) -> list[str]:
+    """Extract the Strict-Transport-Security header values of a raw HTTP response.
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        The values of the `Strict-Transport-Security` headers, in order of appearance.
+    """
+    values = []
+    for line in response.splitlines():
+        if line == "":
+            break
+        if line.lower().startswith("strict-transport-security:"):
+            values.append(line.split(":", 1)[1].strip())
+    return values
+
+
+def _sts_max_age(header_value: str) -> int | None:
+    """Return the max-age attribute of one Strict-Transport-Security header value.
+
+    Args:
+        header_value: One `Strict-Transport-Security` header value.
+
+    Returns:
+        The max-age in seconds, or None when the header carries no parseable max-age.
+    """
+    match = re.search(r"(?i)\bmax-age\s*=\s*([0-9]+)", header_value)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _is_weak_hsts_compliant_first_header_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a weak-HSTS finding fires on a response whose effective STS policy is compliant.
+
+    The upstream weak-hsts-detect matcher reports any `Strict-Transport-Security` header with a
+    max-age below one year, even when that weaker header is a later duplicate. Per RFC 6797 a user
+    agent processes only the first Strict-Transport-Security header field, so when the first
+    header's max-age is one year or more the response's effective policy is compliant and the
+    finding is a false positive. A response whose first header is genuinely weak keeps its finding
+    reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a weak-HSTS false positive on a compliant first header.
+    """
+    if nuclei_data_dict.get("template-id") != WEAK_HSTS_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    header_values = _extract_sts_header_values(response)
+    if len(header_values) == 0:
+        return False
+    first_max_age = _sts_max_age(header_values[0])
+    if first_max_age is None:
+        return False
+    return first_max_age >= ONE_YEAR_SECONDS
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -681,6 +755,12 @@ class AgentNuclei(
                 if _is_s3_detect_false_positive(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping s3-detect false positive on non-S3 error page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_weak_hsts_compliant_first_header_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping weak-hsts-detect false positive on compliant first header `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
