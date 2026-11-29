@@ -1830,3 +1830,56 @@ def testAgentNuclei_whenGenericTokensMatchesCredentialValue_shouldReport(
     nuclei_agent_no_url_scope.process(scan_message)
 
     mock_report_vulnerability.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk_test_abcdefghijklmnop",
+        "sk_live_abcdefghijklmnop",
+        "rk_live_abcdefghijklmnop",
+        "pk_live_abcdefghijklmnop",
+        "ghp_abcdefghijklmnop",
+        "github_pat_abcdefghijklmnop",
+        "glpat-abcdefghijklmnop",
+        "xoxb-abcdefghijklmnop",
+        "AKIAABCDEFGHIJKLMNOP",
+        "eyJabcdef.abcdef",
+        "SG.abcdef.abcdef",
+        "super_secret_passw0rd",
+        "super_secret_password",
+        "unknown_resource_name",
+    ],
+)
+def testGenericTokens_whenCredentialOrUnknownIdentifier_shouldKeepFinding(
+    value: str,
+) -> None:
+    """Token prefixes and password-like identifiers must remain reportable."""
+    result = {"template-id": "generic-tokens", "extracted-results": [f'key":"{value}"']}
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is False
+
+
+@pytest.mark.parametrize(
+    "value", ["nuds_flags_morocco", "NUDS_FLAGS_MOROCCO", "Nuds_Flags_Morocco"]
+)
+def testGenericTokens_whenKnownFlagResource_shouldSuppressRegardlessOfCase(
+    value: str,
+) -> None:
+    """Known flag identifiers are benign in either body case."""
+    result = {"template-id": "generic-tokens", "extracted-results": [f'key":"{value}"']}
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is True
+
+
+@pytest.mark.parametrize(
+    "other", ['password":"super_secret_passw0rd"', "unparseable", None]
+)
+def testGenericTokens_whenMixedExtraction_shouldKeepFinding(other: str | None) -> None:
+    """One benign extraction cannot hide credentials or an unparseable match."""
+    result = {
+        "template-id": "generic-tokens",
+        "extracted-results": ['key":"nuds_flags_morocco"', other],
+    }
+
+    assert agent_nuclei._is_generic_tokens_false_positive(result) is False

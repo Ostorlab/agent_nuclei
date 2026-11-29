@@ -151,17 +151,25 @@ MISSING_SRI_TEMPLATE_ID = "missing-sri"
 AWS_WAF_ACTION_HEADER = "x-amzn-waf-action"
 AWS_WAF_INTERSTITIAL_ACTIONS = {"captcha", "challenge"}
 
-# The upstream generic-tokens template reports a "Generic Token" for any body field whose name
-# contains `key`/`token`/`secret`/`password`/`api`/`authorization` followed by a colon or equals
-# and a value of 10+ characters, without validating the value. It therefore also fires on ordinary
-# data fields whose value is a resource identifier (e.g. `"image_key":"nuds_flags_morocco"` naming
-# a country-flag image). Real credentials are effectively never a plain lowercase,
-# underscore-separated word: they carry uppercase letters, digits, hyphens, dots or a known prefix
-# (AKIA..., ghp_..., sk-..., eyJ...), and are additionally covered by dedicated token templates. A
-# generic-tokens finding is therefore a false positive when every extracted value is such a
-# lowercase snake_case identifier; any genuine-looking credential value keeps the finding reported.
+# The generic-tokens template also matches ordinary resource names such as
+# image_key="nuds_flags_morocco". Identifier shape alone cannot distinguish a
+# password from a resource, so only this known flag-resource namespace is benign.
+# Keep credential prefixes reportable before checking the resource pattern.
 GENERIC_TOKENS_TEMPLATE_ID = "generic-tokens"
-BENIGN_SNAKE_CASE_RE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+KNOWN_CREDENTIAL_PREFIXES = (
+    "sk_test_",
+    "sk_live_",
+    "rk_live_",
+    "pk_live_",
+    "ghp_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "akia",
+    "eyj",
+    "sg.",
+)
+BENIGN_FLAG_RESOURCE_RE = re.compile(r"nuds_flags_[a-z]+", re.IGNORECASE)
 
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
@@ -519,37 +527,31 @@ def _extracted_token_value(extracted: str) -> str | None:
 
 
 def _is_generic_tokens_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
-    """Tell whether a generic-tokens finding matched only benign snake_case identifiers.
+    """Suppress only known flag-resource identifiers, preserving credential-like values.
 
-    The upstream generic-tokens template fires on any field whose name contains a token-like word
-    and whose value is 10+ characters, so a benign data field whose value is a resource identifier
-    (e.g. `"image_key":"nuds_flags_morocco"`) is reported as a "Generic Token". A genuine
-    credential value is not a plain lowercase, underscore-separated word, so the finding is
-    suppressed only when every extracted value is such a snake_case identifier; a value with
-    uppercase letters, digits-without-underscores, punctuation or a known token prefix keeps the
-    finding reported.
+    Every extraction must parse and match the known resource namespace. Unknown
+    identifiers and known credential prefixes remain reportable regardless of case.
 
     Args:
         nuclei_data_dict: A single parsed nuclei JSON event.
 
     Returns:
-        True when the finding is a generic-tokens false positive on benign identifiers.
+        True only when every extracted value is a known flag-resource identifier.
     """
     if nuclei_data_dict.get("template-id") != GENERIC_TOKENS_TEMPLATE_ID:
         return False
     extracted_results = nuclei_data_dict.get("extracted-results")
     if not isinstance(extracted_results, list) or len(extracted_results) == 0:
         return False
-    values = []
     for result in extracted_results:
         if not isinstance(result, str):
-            continue
+            return False
         value = _extracted_token_value(result)
-        if value is not None:
-            values.append(value)
-    if len(values) == 0:
-        return False
-    return all(BENIGN_SNAKE_CASE_RE.fullmatch(value) is not None for value in values)
+        if value is None or value.lower().startswith(KNOWN_CREDENTIAL_PREFIXES):
+            return False
+        if BENIGN_FLAG_RESOURCE_RE.fullmatch(value) is None:
+            return False
+    return True
 
 
 @dataclasses.dataclass
