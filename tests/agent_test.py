@@ -1931,3 +1931,71 @@ def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesApplicationPage_shouldR
         "HTTP Missing Security Headers"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_weak_hsts_duplicate_fp.json",
+)
+def testAgentNuclei_whenWeakHstsMatchesDuplicateCompliantHeader_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `weak-hsts-detect` matcher reports any Strict-Transport-Security header with a
+    max-age below one year, even when a later duplicate is weaker than a compliant first header.
+    Per RFC 6797 a user agent processes only the first STS header, so the effective policy here is
+    one year and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_weak_hsts_weak.json"
+)
+def testAgentNuclei_whenWeakHstsFirstHeaderIsWeak_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response whose first Strict-Transport-Security header is genuinely weak (max-age below one
+    year) must still be reported: the weak-hsts suppression only covers a compliant first header
+    with a weaker later duplicate."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Weak HTTP Strict-Transport-Security - Detect"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    "header_value,expected",
+    [
+        ("max-age=31536000; includeSubDomains; preload", 31536000),
+        ("max-age=300; includeSubDomains", 300),
+        ("MAX-AGE=63072000; includeSubDomains", 63072000),
+        ("includeSubDomains; max-age=60", 60),
+        ("includeSubDomains; preload", None),
+        ("max-age=abc", None),
+        ("", None),
+    ],
+)
+def testAgentNuclei_whenParsingStsMaxAge_shouldReturnSecondsOrNone(
+    header_value: str,
+    expected: int | None,
+) -> None:
+    """The max-age attribute of an STS header value drives the weak-HSTS suppression."""
+    assert agent_nuclei._sts_max_age(header_value) == expected
