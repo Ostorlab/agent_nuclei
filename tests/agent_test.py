@@ -1787,3 +1787,46 @@ def testAgentNuclei_whenMissingSriMatchesApplicationPage_shouldReport(
         "Missing Subresource Integrity"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_generic_tokens_fp.json"
+)
+def testAgentNuclei_whenGenericTokensMatchesBenignDataField_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `generic-tokens` template fires on any field whose name contains a token-like
+    word with a 10+ character value, so a benign JSON data field naming a resource identifier
+    (e.g. `"image_key":"nuds_flags_morocco"`) is reported as a "Generic Token". Such a value is a
+    lowercase snake_case identifier, not a credential, so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_generic_tokens_real.json"
+)
+def testAgentNuclei_whenGenericTokensMatchesCredentialValue_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine credential value (uppercase, dots, base64 — not a snake_case identifier) must
+    still be reported: the generic-tokens suppression only covers benign lowercase
+    underscore-separated resource identifiers."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()

@@ -151,6 +151,18 @@ MISSING_SRI_TEMPLATE_ID = "missing-sri"
 AWS_WAF_ACTION_HEADER = "x-amzn-waf-action"
 AWS_WAF_INTERSTITIAL_ACTIONS = {"captcha", "challenge"}
 
+# The upstream generic-tokens template reports a "Generic Token" for any body field whose name
+# contains `key`/`token`/`secret`/`password`/`api`/`authorization` followed by a colon or equals
+# and a value of 10+ characters, without validating the value. It therefore also fires on ordinary
+# data fields whose value is a resource identifier (e.g. `"image_key":"nuds_flags_morocco"` naming
+# a country-flag image). Real credentials are effectively never a plain lowercase,
+# underscore-separated word: they carry uppercase letters, digits, hyphens, dots or a known prefix
+# (AKIA..., ghp_..., sk-..., eyJ...), and are additionally covered by dedicated token templates. A
+# generic-tokens finding is therefore a false positive when every extracted value is such a
+# lowercase snake_case identifier; any genuine-looking credential value keeps the finding reported.
+GENERIC_TOKENS_TEMPLATE_ID = "generic-tokens"
+BENIGN_SNAKE_CASE_RE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -486,6 +498,60 @@ def _is_s3_detect_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     return not has_s3_marker
 
 
+def _extracted_token_value(extracted: str) -> str | None:
+    """Return the value part of an extracted `key:value` / `key=value` token match.
+
+    Args:
+        extracted: An entry of the `extracted-results` list, e.g. `key":"nuds_flags_morocco"`.
+
+    Returns:
+        The text after the first `:` or `=` separator, with surrounding quotes stripped,
+        or None when no separator is present.
+    """
+    separator_index = len(extracted)
+    for separator in (":", "="):
+        index = extracted.find(separator)
+        if index != -1:
+            separator_index = min(separator_index, index)
+    if separator_index == len(extracted):
+        return None
+    return extracted[separator_index + 1 :].strip("'\" \t\r\n") or None
+
+
+def _is_generic_tokens_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a generic-tokens finding matched only benign snake_case identifiers.
+
+    The upstream generic-tokens template fires on any field whose name contains a token-like word
+    and whose value is 10+ characters, so a benign data field whose value is a resource identifier
+    (e.g. `"image_key":"nuds_flags_morocco"`) is reported as a "Generic Token". A genuine
+    credential value is not a plain lowercase, underscore-separated word, so the finding is
+    suppressed only when every extracted value is such a snake_case identifier; a value with
+    uppercase letters, digits-without-underscores, punctuation or a known token prefix keeps the
+    finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a generic-tokens false positive on benign identifiers.
+    """
+    if nuclei_data_dict.get("template-id") != GENERIC_TOKENS_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return False
+    values = []
+    for result in extracted_results:
+        if not isinstance(result, str):
+            continue
+        value = _extracted_token_value(result)
+        if value is not None:
+            values.append(value)
+    if len(values) == 0:
+        return False
+    return all(BENIGN_SNAKE_CASE_RE.fullmatch(value) is not None for value in values)
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -681,6 +747,12 @@ class AgentNuclei(
                 if _is_s3_detect_false_positive(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping s3-detect false positive on non-S3 error page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_generic_tokens_false_positive(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping generic-tokens false positive on benign identifier `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
