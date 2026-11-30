@@ -1598,6 +1598,28 @@ def testAgentNuclei_whenNode2ShellBrotliTemplateMatches_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_php2shell_eol_fp.json"
+)
+def testAgentNuclei_whenPhp2ShellEolBranchTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `CVE-2026-109618` template's `version-eol-branch` matcher labels an
+    end-of-life PHP version disclosed in the X-Powered-By header as an active crash, even though
+    the template only reaches that matcher when no memory-exhaustion/OOM crash was observed, so
+    the active-crash claim is unsupported and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    assert mock_report_vulnerability.called is False
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_lgcookieslaw_fp.json"
 )
 def testAgentNuclei_whenLgcookieslawTemplateMatches_shouldNotReport(
