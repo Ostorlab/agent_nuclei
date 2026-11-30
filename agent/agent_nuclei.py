@@ -90,12 +90,19 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # call in a JS body. addEventListener is used by essentially all JavaScript, so the template fires
 # on benign third-party library code (e.g. Arkose Labs api.js) with no DOM sink, tainted source or
 # attacker-controlled message handler, i.e. no actual DOM-based XSS data flow.
+# CVE-2026-109618 (PHP2Shell) is a version-heuristic template: its `version-eol-branch` matcher
+# fires whenever the disclosed PHP version is end-of-life (major < 8 or 8.0/8.1), but the template
+# only reaches that matcher when no memory-exhaustion/OOM crash was observed (`!matchedPHPError`),
+# so an EOL version match labels an unsupported PHP branch as an active crash without any evidence
+# of the longjmp/OOM condition or exploit success. The active-crash claim is not supported by the
+# stored evidence.
 KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("form-detection", None),
     ("google-client-id", None),
     ("unauthenticated-popup-upload", None),
     ("addeventlistener-detect", None),
     ("CVE-2026-111497", None),
+    ("CVE-2026-109618", "version-eol-branch"),
     ("CVE-2022-44727", "lglaw-v1-sqli"),
     ("CVE-2022-44727", "lglaw-v2-sqli"),
     ("dns-waf-detect", "cloudflare"),
