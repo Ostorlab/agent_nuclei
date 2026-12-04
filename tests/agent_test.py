@@ -2021,3 +2021,49 @@ def testAgentNuclei_whenParsingStsMaxAge_shouldReturnSecondsOrNone(
 ) -> None:
     """The max-age attribute of an STS header value drives the weak-HSTS suppression."""
     assert agent_nuclei._sts_max_age(header_value) == expected
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_tech_detect_vercel_fp.json"
+)
+def testAgentNuclei_whenTechDetectMatchesVercelCheckpoint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `tech-detect` template fingerprints the technology of the first page it
+    receives. When Vercel's Security Checkpoint answers with its own Astro-built 403 challenge
+    interstitial instead of the application's page, the detected Astro is Vercel's, not the
+    target's, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_tech_detect_astro.json"
+)
+def testAgentNuclei_whenTechDetectMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine Astro application page (no Vercel Security Checkpoint challenge headers) must
+    still be reported: the tech-detect suppression only covers CDN/WAF challenge interstitials."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Wappalyzer Technology Detection"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )

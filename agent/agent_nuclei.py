@@ -195,6 +195,18 @@ HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
 WEAK_HSTS_DETECT_TEMPLATE_ID = "weak-hsts-detect"
 ONE_YEAR_SECONDS = 31536000
 
+# The upstream tech-detect template fingerprints a website's technology stack from the first page
+# it receives (a single GET of the base URL). When a scanned host sits behind Vercel's Security
+# Checkpoint, Vercel answers the probe with its own 403 bot-challenge interstitial (`Server:
+# Vercel`, `X-Vercel-Mitigated: challenge`, title "Vercel Security Checkpoint"). Vercel builds that
+# challenge page with Astro, so the template's `astro` matcher fires on the `data-astro-cid`
+# attributes of Vercel's page rather than on the scanned application, which was never reached. Any
+# technology detected on such a response is misattributed to the target, so the finding is
+# suppressed when the response is a Vercel Security Checkpoint challenge page.
+TECH_DETECT_TEMPLATE_ID = "tech-detect"
+VERCEL_SERVER_HEADER_VALUE = "vercel"
+VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -690,6 +702,50 @@ def _is_weak_hsts_compliant_first_header_fp(
     return first_max_age >= ONE_YEAR_SECONDS
 
 
+def _is_vercel_security_checkpoint(response: str) -> bool:
+    """Tell whether a raw HTTP response is a Vercel Security Checkpoint challenge page.
+
+    Vercel's Security Checkpoint serves its bot-challenge interstitial with a `Server: Vercel`
+    banner and an `X-Vercel-Mitigated: challenge` header. The page is Vercel infrastructure, not
+    the scanned application.
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        True when the response is a Vercel Security Checkpoint challenge page.
+    """
+    server = _extract_header_value(response, "server")
+    if server is None or server.lower() != VERCEL_SERVER_HEADER_VALUE:
+        return False
+    mitigated = _extract_header_value(response, VERCEL_MITIGATED_HEADER)
+    return mitigated is not None and "challenge" in mitigated.lower()
+
+
+def _is_tech_detect_cdn_challenge_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a tech-detect finding fired on a CDN/WAF challenge page.
+
+    The upstream tech-detect template fingerprints the technology stack of the first page it
+    receives. When a host sits behind Vercel's Security Checkpoint, the response is Vercel's own
+    challenge interstitial (built with Astro) rather than the application's page, so any technology
+    detected there is the challenge page's framework, not the target's stack. Such a finding is a
+    false positive and is suppressed only when the response is a Vercel Security Checkpoint page; a
+    technology detected on the application's own page keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a tech-detect false positive on a Vercel challenge page.
+    """
+    if nuclei_data_dict.get("template-id") != TECH_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _is_vercel_security_checkpoint(response)
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -903,6 +959,12 @@ class AgentNuclei(
                 if _is_weak_hsts_compliant_first_header_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping weak-hsts-detect false positive on compliant first header `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_tech_detect_cdn_challenge_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping tech-detect false positive on CDN/WAF challenge page `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
