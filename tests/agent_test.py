@@ -1075,6 +1075,29 @@ def testAgentNuclei_whenDnsWafDetectMatchesCloudflareNameservers_shouldNotReport
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_waf_detect_apache_fp.json"
+)
+def testAgentNuclei_whenWafDetectMatchesApacheGenericPage_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `waf-detect` template's `apachegeneric` matcher fires on generic Apache page
+    content -- the word `apache`, a permission/not-found phrase, or a bare `<title>403 Forbidden
+    </title>` -- which any Apache-hosted error page (here a Django CSRF rejection served by
+    uvicorn) produces, with no WAF signature, so the finding is a false positive and must not be
+    reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_cookie_deletion_fp.json"
 )
 def testAgentNuclei_whenCookieAttributeMatchesDeletionDirective_shouldNotReport(
