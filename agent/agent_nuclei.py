@@ -96,6 +96,12 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # so an EOL version match labels an unsupported PHP branch as an active crash without any evidence
 # of the longjmp/OOM condition or exploit success. The active-crash claim is not supported by the
 # stored evidence.
+# waf-detect's apachegeneric matcher fires on generic Apache page content -- the word `apache`, a
+# `you don't have permission to access` / `was not found on this server` phrase, an Apache server
+# signature, or a bare `<title>403 Forbidden</title>` -- which any Apache-hosted server or
+# framework error page (e.g. a Django CSRF rejection served by uvicorn) produces and which says
+# nothing about a web application firewall. Real Apache WAFs (mod_security) are caught by the
+# template's separate modsecurity matcher.
 KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("form-detection", None),
     ("google-client-id", None),
@@ -106,6 +112,7 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("CVE-2022-44727", "lglaw-v1-sqli"),
     ("CVE-2022-44727", "lglaw-v2-sqli"),
     ("dns-waf-detect", "cloudflare"),
+    ("waf-detect", "apachegeneric"),
 }
 
 # The upstream self-signed-ssl template reports a certificate as self-signed whenever the
