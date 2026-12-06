@@ -2090,3 +2090,53 @@ def testAgentNuclei_whenTechDetectMatchesApplicationPage_shouldReport(
         "Wappalyzer Technology Detection"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_jboss_verb_bypass_vercel_fp.json",
+)
+def testAgentNuclei_whenJBossVerbBypassMatchesVercelCheckpoint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `CVE-2010-0738` template reports a JBoss web-console authentication bypass from
+    a differing HEAD/GET status code on /web-console/ServerInfo.jsp. When Vercel's Security
+    Checkpoint answers the GET with its own 403 challenge interstitial while the HEAD passes
+    through, the status delta is the Vercel WAF's, not a JBoss console's, so the finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_jboss_verb_bypass_real.json",
+)
+def testAgentNuclei_whenJBossVerbBypassMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine JBoss web-console verb-bypass response (no Vercel Security Checkpoint challenge
+    headers) must still be reported: the JBoss verb-bypass suppression only covers Vercel challenge
+    interstitials."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "JBoss JMX/Web Console - Authentication Bypass via HTTP Verb Tampering"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
