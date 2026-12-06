@@ -211,6 +211,16 @@ ONE_YEAR_SECONDS = 31536000
 # technology detected on such a response is misattributed to the target, so the finding is
 # suppressed when the response is a Vercel Security Checkpoint challenge page.
 TECH_DETECT_TEMPLATE_ID = "tech-detect"
+
+# The upstream CVE-2010-0738 template reports a JBoss JMX/Web Console authentication bypass when
+# a probe to /web-console/ServerInfo.jsp (or /jmx-console/...) returns a differing status code for
+# HEAD versus GET (e.g. HEAD=200, GET=403), assuming a JBoss deployment whose security constraint
+# only enumerates GET/POST. When the scanned host sits behind Vercel's Security Checkpoint, Vercel
+# answers the GET with its own 403 bot-challenge interstitial while the HEAD passes through, so the
+# verb-tampering delta is the Vercel WAF's, not a JBoss web console's. The stored response is a
+# Vercel challenge page (`Server: Vercel`, `X-Vercel-Mitigated: challenge`), not a JBoss page, so
+# the finding is suppressed when the response is a Vercel Security Checkpoint challenge page.
+JBOSS_VERB_BYPASS_TEMPLATE_ID = "CVE-2010-0738"
 VERCEL_SERVER_HEADER_VALUE = "vercel"
 VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
 
@@ -753,6 +763,34 @@ def _is_tech_detect_cdn_challenge_fp(nuclei_data_dict: dict[str, Any]) -> bool:
     return _is_vercel_security_checkpoint(response)
 
 
+def _is_jboss_verb_bypass_vercel_challenge_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a JBoss verb-bypass finding fired on a Vercel challenge page.
+
+    The upstream CVE-2010-0738 template reports a JBoss web-console authentication bypass from a
+    differing HEAD/GET status code on /web-console/ServerInfo.jsp (HEAD=200, GET=403), assuming a
+    JBoss deployment. When a host sits behind Vercel's Security Checkpoint, Vercel answers the GET
+    with its own 403 bot-challenge interstitial while the HEAD passes through, so the status delta
+    is the Vercel WAF's and the stored response is a Vercel challenge page rather than a JBoss
+    console. Such a finding is a false positive and is suppressed only when the response is a Vercel
+    Security Checkpoint page; a genuine verb-bypass response on an actual JBoss console keeps its
+    finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a JBoss verb-bypass false positive on a Vercel challenge page.
+    """
+    if nuclei_data_dict.get("template-id") != JBOSS_VERB_BYPASS_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _is_vercel_security_checkpoint(response)
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -972,6 +1010,12 @@ class AgentNuclei(
                 if _is_tech_detect_cdn_challenge_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping tech-detect false positive on CDN/WAF challenge page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_jboss_verb_bypass_vercel_challenge_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping JBoss verb-bypass false positive on Vercel challenge page `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
