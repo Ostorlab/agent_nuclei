@@ -1980,6 +1980,53 @@ def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesApplicationPage_shouldR
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_hsts_plaintext_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesPlaintextHttpHsts_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template also reports the absence of the
+    Strict-Transport-Security header on plaintext HTTP responses. Browsers ignore HSTS on non-TLS
+    responses, so an HSTS requirement over http:// is meaningless and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_hsts_https.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesHttpsHsts_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An https:// application page that omits Strict-Transport-Security must still be reported:
+    the plaintext-HSTS suppression only covers http:// responses."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_weak_hsts_duplicate_fp.json",
 )
 def testAgentNuclei_whenWeakHstsMatchesDuplicateCompliantHeader_shouldNotReport(

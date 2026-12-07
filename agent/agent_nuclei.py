@@ -193,6 +193,14 @@ BENIGN_FLAG_RESOURCE_RE = re.compile(r"nuds_flags_[a-z]+", re.IGNORECASE)
 # error responses; a successful (2xx) application page keeps its finding reported.
 HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
 
+# The upstream http-missing-security-headers template also reports the absence of the
+# Strict-Transport-Security (HSTS) header on plaintext HTTP responses. Browsers ignore HSTS on
+# non-TLS responses (RFC 6797: a user agent only processes HSTS received over a secure
+# connection), so requiring HSTS over an http:// connection is meaningless and the finding is a
+# false positive. The suppression is scoped to the strict-transport-security matcher on a
+# plaintext HTTP scheme; an https:// response missing HSTS keeps its finding reported.
+STRICT_TRANSPORT_SECURITY_MATCHER = "strict-transport-security"
+
 # The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
 # max-age is below one year (its matcher regex only accepts max-age < 31536000). Per RFC 6797
 # section 8.4 a user agent processes only the FIRST Strict-Transport-Security header field, so a
@@ -654,6 +662,32 @@ def _is_http_missing_security_headers_error_fp(
     return status_code >= 400
 
 
+def _is_http_missing_security_headers_hsts_plaintext_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-HSTS finding fired on a plaintext HTTP response.
+
+    The upstream http-missing-security-headers template reports the absence of the
+    Strict-Transport-Security (HSTS) header on plaintext HTTP responses too. Browsers ignore HSTS on
+    non-TLS responses, so an HSTS header over http:// is never honored and requiring one there is
+    meaningless; the finding is a false positive. The suppression is scoped to the
+    strict-transport-security matcher on a plaintext HTTP scheme; an https:// response missing HSTS
+    keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on a plaintext
+        HTTP response.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    if nuclei_data_dict.get("matcher-name") != STRICT_TRANSPORT_SECURITY_MATCHER:
+        return False
+    return nuclei_data_dict.get("scheme") == "http"
+
+
 def _extract_sts_header_values(response: str) -> list[str]:
     """Extract the Strict-Transport-Security header values of a raw HTTP response.
 
@@ -998,6 +1032,17 @@ class AgentNuclei(
                 if _is_http_missing_security_headers_error_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping http-missing-security-headers false positive on error response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_http_missing_security_headers_hsts_plaintext_fp(
+                        nuclei_data_dict
+                    )
+                    is True
+                ):
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on plaintext HTTP `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
