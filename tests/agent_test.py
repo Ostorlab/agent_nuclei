@@ -3,6 +3,7 @@
 import json
 import pathlib
 import subprocess
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -2261,4 +2262,138 @@ def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesSvg_shouldReport(
     assert (
         "HTTP Missing Security Headers"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_syntax_hint_fp.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `graphql-field-suggestion` template fires on any error body containing `Did
+    you mean`. The selection-set validation error (`Field "__schema" of type "Query" must have a
+    selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
+    its suggestion is a syntax hint (a selection set), not a schema field name, so no field
+    suggestion is disclosed and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_real.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response whose `Did you mean` suggests an actual schema field name (a bare identifier,
+    e.g. `Did you mean "directives"?`) is a genuine field-suggestion disclosure and must still be
+    reported: the syntax-hint suppression only covers selection-set hints."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "GraphQL Field Suggestion Information Disclosure"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": 'Did you mean "x { ... }"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "no suggestion in this body",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Field \\"__schema\\" of type \\"Query\\" must have a selection of '
+                'subfields. Did you mean \\"__schema { ... }\\"?',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"__schema { ... }\\"? Did you mean \\"directives\\"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"fieldA, fieldB\\"?',
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "no-suggestion",
+        "selection-set-only",
+        "mixed-selection-set-and-field",
+        "comma-separated-field-names",
+    ],
+)
+def testIsGraphqlFieldSuggestionSyntaxHintFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response whose every `Did you mean` suggestion is a
+    selection-set syntax hint; a genuine field-name suggestion, a mixed body or a malformed
+    event must stay reportable."""
+    assert (
+        agent_nuclei._is_graphql_field_suggestion_syntax_hint_fp(nuclei_data_dict)
+        is expected
     )

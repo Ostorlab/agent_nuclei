@@ -242,6 +242,17 @@ JBOSS_VERB_BYPASS_TEMPLATE_ID = "CVE-2010-0738"
 VERCEL_SERVER_HEADER_VALUE = "vercel"
 VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
 
+# The upstream graphql-field-suggestion template POSTs a query with a typo'd field (`directive`
+# inside `__schema`) and fires when the error body contains the words `Did you mean`, whatever the
+# error is. GraphQL's selection-set validation error (`Field "__schema" of type "Query" must have
+# a selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
+# its suggestion is a syntax hint (a selection set, `__schema { ... }`), not a field name, so no
+# schema field name is disclosed. Such a finding is a false positive and is suppressed only when
+# every `Did you mean` suggestion in the response is a selection-set syntax hint; a response that
+# suggests an actual field/type/argument name (a bare identifier, e.g. `Did you mean
+# "directives"?`) keeps its finding reported.
+GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID = "graphql-field-suggestion"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -641,6 +652,56 @@ def _extract_status_code(response: str) -> int | None:
         match = re.match(r"HTTP/\d(?:\.\d+)?\s+(\d{3})", line)
         return int(match.group(1)) if match is not None else None
     return None
+
+
+def _graphql_field_suggestions(response: str) -> list[str]:
+    """Extract the suggested name of each `Did you mean` in a GraphQL error response.
+
+    The error body is JSON, so the suggestion text is wrapped in escaped quotes
+    (`\"`). GraphQL suggests either a field/type/argument/operation name (a bare
+    identifier, possibly several separated by commas) or a selection-set syntax
+    hint (`<field> { ... }`).
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        The first suggested text of each `Did you mean` occurrence, in order.
+    """
+    return re.findall(r'Did you mean \\?"([^"]*)\\"?', response)
+
+
+def _is_graphql_field_suggestion_syntax_hint_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a graphql-field-suggestion finding matched a selection-set syntax hint.
+
+    The upstream template fires on any error body containing `Did you mean`. The
+    selection-set validation error (`Field "x" of type "Y" must have a selection
+    of subfields. Did you mean "x { ... }"?`) also contains `Did you mean`, but
+    its suggestion is a syntax hint whose name is followed by a selection set
+    (`{`), not a schema field name, so no field-suggestion disclosure occurred.
+    The finding is a false positive and is suppressed only when every `Did you
+    mean` suggestion in the response is a selection-set syntax hint; a suggestion
+    of an actual field/type/argument/operation name (a bare identifier, e.g.
+    `Did you mean "directives"?`) keeps the finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a graphql-field-suggestion false positive whose
+        only `Did you mean` suggestions are selection-set syntax hints.
+    """
+    if nuclei_data_dict.get("template-id") != GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    suggestions = _graphql_field_suggestions(response)
+    if len(suggestions) == 0:
+        return False
+    return all("{" in suggestion for suggestion in suggestions)
 
 
 def _is_http_missing_security_headers_error_fp(
@@ -1121,6 +1182,15 @@ class AgentNuclei(
                 if _is_jboss_verb_bypass_vercel_challenge_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping JBoss verb-bypass false positive on Vercel challenge page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_graphql_field_suggestion_syntax_hint_fp(nuclei_data_dict)
+                    is True
+                ):
+                    logger.info(
+                        "Skipping graphql-field-suggestion false positive on selection-set syntax hint `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
