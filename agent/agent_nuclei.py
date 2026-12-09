@@ -208,6 +208,7 @@ STRICT_TRANSPORT_SECURITY_MATCHER = "strict-transport-security"
 # controls have no effect on it and flagging their absence there is a false positive. The
 # suppression is scoped to static media Content-Types; the strict-transport-security matcher
 # (host-level, applies to the whole host regardless of Content-Type) keeps its finding reported.
+# SVG is excluded because a directly navigated image/svg+xml response is an active XML document.
 STATIC_MEDIA_CONTENT_TYPE_PREFIXES = ("image/", "video/", "audio/", "font/")
 
 # The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
@@ -729,7 +730,13 @@ def _is_http_missing_security_headers_static_media_fp(
     content_type = _extract_header_value(response, "content-type")
     if content_type is None:
         return False
-    return content_type.lower().startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
+    normalized_content_type = content_type.lower().split(";", 1)[0].strip()
+    # SVG is the one media type that is rendered as an active XML document when a
+    # browser navigates to it directly, so document-level controls still apply and
+    # its missing headers remain a genuine finding.
+    if normalized_content_type == "image/svg+xml":
+        return False
+    return normalized_content_type.startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
 
 
 def _extract_sts_header_values(response: str) -> list[str]:
