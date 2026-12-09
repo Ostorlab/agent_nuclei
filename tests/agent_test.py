@@ -2187,3 +2187,53 @@ def testAgentNuclei_whenJBossVerbBypassMatchesApplicationPage_shouldReport(
         "JBoss JMX/Web Console - Authentication Bypass via HTTP Verb Tampering"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_syntax_hint_fp.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `graphql-field-suggestion` template fires on any error body containing `Did
+    you mean`. The selection-set validation error (`Field "__schema" of type "Query" must have a
+    selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
+    its suggestion is a syntax hint (a selection set), not a schema field name, so no field
+    suggestion is disclosed and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_real.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response whose `Did you mean` suggests an actual schema field name (a bare identifier,
+    e.g. `Did you mean "directives"?`) is a genuine field-suggestion disclosure and must still be
+    reported: the syntax-hint suppression only covers selection-set hints."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "GraphQL Field Suggestion Information Disclosure"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
