@@ -201,6 +201,15 @@ HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
 # plaintext HTTP scheme; an https:// response missing HSTS keeps its finding reported.
 STRICT_TRANSPORT_SECURITY_MATCHER = "strict-transport-security"
 
+# The upstream http-missing-security-headers template also checks each document-level security
+# header (content-security-policy, cross-origin-embedder-policy, x-frame-options, ...) on ANY
+# response, whatever its Content-Type. A static media response (an image/*, video/*, audio/* or
+# font/* served from a CDN, e.g. image/jpeg) is never rendered as a document, so document-level
+# controls have no effect on it and flagging their absence there is a false positive. The
+# suppression is scoped to static media Content-Types; the strict-transport-security matcher
+# (host-level, applies to the whole host regardless of Content-Type) keeps its finding reported.
+STATIC_MEDIA_CONTENT_TYPE_PREFIXES = ("image/", "video/", "audio/", "font/")
+
 # The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
 # max-age is below one year (its matcher regex only accepts max-age < 31536000). Per RFC 6797
 # section 8.4 a user agent processes only the FIRST Strict-Transport-Security header field, so a
@@ -688,6 +697,41 @@ def _is_http_missing_security_headers_hsts_plaintext_fp(
     return nuclei_data_dict.get("scheme") == "http"
 
 
+def _is_http_missing_security_headers_static_media_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-security-header finding matched a static media response.
+
+    The upstream http-missing-security-headers template reports the absence of each security
+    header whatever the response Content-Type. A static media response (e.g. an image/jpeg
+    served from a CDN) is never rendered as a document: the document-level controls the template
+    checks (cross-origin-embedder-policy, ...) have no effect on it, so their absence there does
+    not reflect the application's header posture and the finding is a false positive. The
+    suppression is scoped to static media Content-Types and excludes the
+    strict-transport-security matcher, which is a host-level policy a browser applies to the
+    host regardless of response content type (and which the plaintext-HSTS guard already
+    narrows to http). A non-media response (e.g. text/html) keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on a static
+        media response.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    if nuclei_data_dict.get("matcher-name") == STRICT_TRANSPORT_SECURITY_MATCHER:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    content_type = _extract_header_value(response, "content-type")
+    if content_type is None:
+        return False
+    return content_type.lower().startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
+
+
 def _extract_sts_header_values(response: str) -> list[str]:
     """Extract the Strict-Transport-Security header values of a raw HTTP response.
 
@@ -1043,6 +1087,15 @@ class AgentNuclei(
                 ):
                     logger.info(
                         "Skipping http-missing-security-headers false positive on plaintext HTTP `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_http_missing_security_headers_static_media_fp(nuclei_data_dict)
+                    is True
+                ):
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on static media response `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue

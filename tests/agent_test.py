@@ -2187,3 +2187,53 @@ def testAgentNuclei_whenJBossVerbBypassMatchesApplicationPage_shouldReport(
         "JBoss JMX/Web Console - Authentication Bypass via HTTP Verb Tampering"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_image_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImage_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template checks document-level headers
+    (cross-origin-embedder-policy, ...) on any response whatever its content type. A static media
+    response (image/jpeg from a CDN) is never rendered as a document, so a missing document-level
+    header there is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_image_hsts.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImageHsts_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A missing Strict-Transport-Security header on a static media response must still be
+    reported: HSTS is a host-level policy that a browser applies to the host regardless of the
+    response content type, so the static-media suppression excludes the strict-transport-security
+    matcher."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
