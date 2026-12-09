@@ -3,6 +3,7 @@
 import json
 import pathlib
 import subprocess
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -2236,4 +2237,88 @@ def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldR
     assert (
         "GraphQL Field Suggestion Information Disclosure"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": 'Did you mean "x { ... }"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "no suggestion in this body",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Field \\"__schema\\" of type \\"Query\\" must have a selection of '
+                'subfields. Did you mean \\"__schema { ... }\\"?',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"__schema { ... }\\"? Did you mean \\"directives\\"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"fieldA, fieldB\\"?',
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "no-suggestion",
+        "selection-set-only",
+        "mixed-selection-set-and-field",
+        "comma-separated-field-names",
+    ],
+)
+def testIsGraphqlFieldSuggestionSyntaxHintFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response whose every `Did you mean` suggestion is a
+    selection-set syntax hint; a genuine field-name suggestion, a mixed body or a malformed
+    event must stay reportable."""
+    assert (
+        agent_nuclei._is_graphql_field_suggestion_syntax_hint_fp(nuclei_data_dict)
+        is expected
     )
