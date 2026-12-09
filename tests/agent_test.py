@@ -2192,18 +2192,17 @@ def testAgentNuclei_whenJBossVerbBypassMatchesApplicationPage_shouldReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
-    "./tests/result_nuclei_graphql_field_suggestion_syntax_hint_fp.json",
+    "./tests/result_nuclei_http_missing_security_headers_image_fp.json",
 )
-def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImage_shouldNotReport(
     scan_message: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
     mocker: plugin.MockerFixture,
 ) -> None:
-    """The upstream `graphql-field-suggestion` template fires on any error body containing `Did
-    you mean`. The selection-set validation error (`Field "__schema" of type "Query" must have a
-    selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
-    its suggestion is a syntax hint (a selection set), not a schema field name, so no field
-    suggestion is disclosed and the finding must not be reported."""
+    """The upstream `http-missing-security-headers` template checks document-level headers
+    (cross-origin-embedder-policy, ...) on any response whatever its content type. A static media
+    response (image/jpeg from a CDN) is never rendered as a document, so a missing document-level
+    header there is a false positive and must not be reported."""
     mocker.patch("subprocess.run", return_value=None)
     mock_report_vulnerability = mocker.patch(
         "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
@@ -2216,16 +2215,17 @@ def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
-    "./tests/result_nuclei_graphql_field_suggestion_real.json",
+    "./tests/result_nuclei_http_missing_security_headers_image_hsts.json",
 )
-def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldReport(
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImageHsts_shouldReport(
     scan_message: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
     mocker: plugin.MockerFixture,
 ) -> None:
-    """A response whose `Did you mean` suggests an actual schema field name (a bare identifier,
-    e.g. `Did you mean "directives"?`) is a genuine field-suggestion disclosure and must still be
-    reported: the syntax-hint suppression only covers selection-set hints."""
+    """A missing Strict-Transport-Security header on a static media response must still be
+    reported: HSTS is a host-level policy that a browser applies to the host regardless of the
+    response content type, so the static-media suppression excludes the strict-transport-security
+    matcher."""
     mocker.patch("subprocess.run", return_value=None)
     mock_report_vulnerability = mocker.patch(
         "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
@@ -2235,7 +2235,32 @@ def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldR
 
     mock_report_vulnerability.assert_called_once()
     assert (
-        "GraphQL Field Suggestion Information Disclosure"
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_svg.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesSvg_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An `image/svg+xml` response is an active XML document when navigated to directly, so a
+    missing document-level header there is a genuine finding and must still be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
         in mock_report_vulnerability.call_args.kwargs["entry"].title
     )
 
