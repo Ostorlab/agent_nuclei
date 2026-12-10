@@ -42,8 +42,54 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 OUTPUT_PATH = "/tmp/result_nuclei.json"
+RESOLV_CONF_PATH = pathlib.Path("/etc/resolv.conf")
+RESOLVERS_PATH = pathlib.Path("/tmp/nuclei_resolvers.txt")
+DNS_PORT = 53
 
 SCHEME_TO_PORT = {"http": 80, "https": 443}
+
+
+def write_system_resolvers(
+    resolv_conf_path: pathlib.Path | None = None,
+    resolvers_path: pathlib.Path | None = None,
+) -> str | None:
+    """Write the container's IPv4 nameservers to a nuclei resolvers file.
+
+    Without `-r`, nuclei's DNS templates query its built-in public resolvers (1.1.1.1,
+    8.8.8.8, ...) directly, which the scan firewall's allow-only mode rejects. Its other
+    lookups already prefer the container's resolvers.
+
+    Args:
+        resolv_conf_path: Path of the resolv.conf file to read, RESOLV_CONF_PATH by default.
+        resolvers_path: Path of the resolvers file to write, RESOLVERS_PATH by default.
+
+    Returns:
+        The path of the resolvers file, or None when there is no IPv4 nameserver, in which
+        case nuclei keeps its default resolvers.
+    """
+    resolv_conf_path = resolv_conf_path or RESOLV_CONF_PATH
+    resolvers_path = resolvers_path or RESOLVERS_PATH
+    try:
+        lines = resolv_conf_path.read_text().splitlines()
+    except OSError:
+        return None
+    resolvers: list[str] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "nameserver":
+            continue
+        try:
+            address = ipaddress.ip_address(parts[1])
+        except ValueError:
+            continue
+        resolver = f"{address}:{DNS_PORT}"
+        if address.version == 4 and resolver not in resolvers:
+            resolvers.append(resolver)
+    if len(resolvers) == 0:
+        return None
+    resolvers_path.write_text("\n".join(resolvers) + "\n")
+    return str(resolvers_path)
+
 
 NUCLEI_RISK_MAPPING = {
     "critical": agent_report_vulnerability_mixin.RiskRating.CRITICAL,
@@ -1564,6 +1610,9 @@ class AgentNuclei(
             for item in chunk:
                 command.extend(["-u", item])
             command.extend(["-j", "-irr", "-silent", "-o", OUTPUT_PATH])
+            resolvers_path = write_system_resolvers()
+            if resolvers_path is not None:
+                command.extend(["-r", resolvers_path])
             command.extend(
                 [
                     "-max-host-error",
