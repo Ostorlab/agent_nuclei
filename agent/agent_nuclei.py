@@ -299,6 +299,21 @@ VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
 # "directives"?`) keeps its finding reported.
 GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID = "graphql-field-suggestion"
 
+# The upstream google-api-key template is an extractor-only template whose regex
+# `AIza[0-9A-Za-z\-_]{35}` pulls any Google API key format string out of the response body.
+# Google API keys are PUBLIC client identifiers: they are shipped inside client applications and
+# sent to Google's own APIs as a `key=` query parameter, and access is enforced by API
+# restrictions, never by the key's secrecy (the org's agent_secrets only reports a key when a
+# live probe validates it, and agent_sensitive_info_detector strips `key=<AIza...>` from URLs as
+# a systematic false positive). When a dynamic scan forwards the app's request URL -- which
+# carries the key as a `key=` query parameter -- to nuclei, Google's error page (e.g. the 404
+# page) echoes the requested URL, key included, back into the body, which the extractor then
+# matches. Such a finding is a false positive and is suppressed only when every extracted key is
+# the value of a `key=` query parameter of the request URL itself; a key that appears in a
+# response body without being a request `key=` parameter (e.g. a server-side key exposed in a
+# config dump) keeps its finding reported.
+GOOGLE_API_KEY_TEMPLATE_ID = "google-api-key"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -748,6 +763,49 @@ def _is_graphql_field_suggestion_syntax_hint_fp(
     if len(suggestions) == 0:
         return False
     return all("{" in suggestion for suggestion in suggestions)
+
+
+def _is_google_api_key_request_url_param_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a google-api-key finding is a public client key sent as a request URL param.
+
+    The upstream google-api-key template is an extractor-only template: its regex
+    `AIza[0-9A-Za-z\\-_]{35}` extracts any Google API key format string from the response
+    body. Google API keys are public client identifiers that a client application ships
+    with and sends to Google's own APIs as a `key=` query parameter; when a dynamic scan
+    forwards the app's request URL (key included) to nuclei, Google's error page echoes
+    the requested URL, key included, back into the response body, which the extractor
+    then matches. Such a finding is a false positive and is suppressed only when every
+    extracted key is the value of a `key=` query parameter of the request URL itself (as
+    seen in the url/matched-at/curl-command/request fields); a key that appears in a
+    response body without being a request `key=` parameter (e.g. a server-side key
+    exposed in a config dump) keeps the finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when every extracted Google API key is a `key=` query parameter of the request URL.
+    """
+    if nuclei_data_dict.get("template-id") != GOOGLE_API_KEY_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return False
+    url_text = " ".join(
+        str(nuclei_data_dict.get(field) or "")
+        for field in ("url", "matched-at", "curl-command", "request")
+    )
+    if url_text == "":
+        return False
+    url_key_params = set(re.findall(r"[?&]key=([^&#\s\"']+)", url_text))
+    if len(url_key_params) == 0:
+        return False
+    return all(
+        isinstance(result, str) and result in url_key_params
+        for result in extracted_results
+    )
 
 
 def _is_http_missing_security_headers_error_fp(
@@ -1237,6 +1295,12 @@ class AgentNuclei(
                 ):
                     logger.info(
                         "Skipping graphql-field-suggestion false positive on selection-set syntax hint `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_google_api_key_request_url_param_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping google-api-key false positive on public client key in request URL `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
