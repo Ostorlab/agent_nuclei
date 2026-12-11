@@ -2533,6 +2533,161 @@ def testIsGoogleApiKeyRequestUrlParamFp_whenConservativeBranches_returnsExpected
     )
 
 
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_langfuse_panel_health_fp.json",
+)
+def testAgentNuclei_whenLangfusePanelMatchesGenericHealthJson_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `langfuse-panel` template's third matcher fires on any 200 application/json
+    response whose body contains `"status":"OK"` and `"version"`, a generic service health-check
+    signature. A Lokalise OTA health document carries it without any genuine Langfuse marker,
+    so the detected-panel claim is not supported and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_langfuse_panel_real.json",
+)
+def testAgentNuclei_whenLangfusePanelMatchesGenuineUi_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine Langfuse panel page carries the `<title>Langfuse</title>` marker and must still
+    be reported: the health-check-JSON suppression only covers the bare generic signature."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Langfuse Panel - Detect"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"version":"1"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!DOCTYPE html><html><head><title>Langfuse</title></head></html>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                "X-Langfuse-Sdk-Server-Version: 3.0.0\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                "\r\n"
+                '{"version":"472@2026-12-04T10:17:44Z","gitCommitSha":"cd2912b",'
+                '"status":"OK","checks":{"redis":"HEALTHY"},"heartbeat":"HEALTHY"}',
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "non-json-content-type",
+        "missing-version",
+        "missing-status-ok",
+        "langfuse-title-marker",
+        "langfuse-sdk-header-marker",
+        "generic-health-check-signature",
+    ],
+)
+def testIsLangfusePanelHealthJsonFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response that carries the bare health-check signature
+    and no genuine Langfuse marker; a response with a `<title>langfuse` body or an
+    `x-langfuse-` header, a non-JSON content type, an incomplete signature or a malformed
+    event must stay reportable."""
+    assert agent_nuclei._is_langfuse_panel_health_json_fp(nuclei_data_dict) is expected
+
+
 def testWriteSystemResolvers_whenResolvConfHasNameservers_writesIpv4OnesOnce(
     tmp_path: pathlib.Path,
 ) -> None:
