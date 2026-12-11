@@ -299,6 +299,16 @@ VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
 # "directives"?`) keeps its finding reported.
 GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID = "graphql-field-suggestion"
 
+# The upstream langfuse-panel template detects a Langfuse panel from any of: a `<title>langfuse`
+# body, an `x-langfuse-` response header, or (its third matcher) a 200 application/json response
+# whose body contains both `"status":"OK"` and `"version"`. That third signature is a generic
+# service health check -- used by countless non-Langfuse services (e.g. a Lokalise OTA health
+# document) -- so a response that carries no genuine Langfuse marker does not support the
+# detected-panel claim and the finding is a false positive. The suppression mirrors the bare
+# health-check signature and preserves the genuine markers: a response with a `<title>langfuse`
+# body or an `x-langfuse-` header keeps its finding reported.
+LANGFUSE_PANEL_TEMPLATE_ID = "langfuse-panel"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -748,6 +758,45 @@ def _is_graphql_field_suggestion_syntax_hint_fp(
     if len(suggestions) == 0:
         return False
     return all("{" in suggestion for suggestion in suggestions)
+
+
+def _is_langfuse_panel_health_json_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a langfuse-panel finding matched a generic JSON health check.
+
+    The upstream langfuse-panel template detects a Langfuse panel from any of: a
+    `<title>langfuse` body, an `x-langfuse-` response header, or a 200 application/json
+    response whose body contains both `"status":"OK"` and `"version"`. That third
+    signature is a generic service health check used by countless non-Langfuse services
+    (e.g. a Lokalise OTA health document), so a response carrying it without a genuine
+    Langfuse marker does not support the detected-panel claim and the finding is a false
+    positive. The response is suppressed only when the health-check signature is present
+    and none of the genuine Langfuse markers is; a response with a `<title>langfuse` body
+    or an `x-langfuse-` header keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a langfuse-panel false positive on a generic JSON health
+        check.
+    """
+    if nuclei_data_dict.get("template-id") != LANGFUSE_PANEL_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    header_block, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        body = ""
+    if "<title>langfuse" in body.lower():
+        return False
+    if "x-langfuse-" in header_block.lower():
+        return False
+    return (
+        '"status":"OK"' in body
+        and '"version"' in body
+        and "application/json" in header_block.lower()
+    )
 
 
 def _is_http_missing_security_headers_error_fp(
@@ -1237,6 +1286,12 @@ class AgentNuclei(
                 ):
                     logger.info(
                         "Skipping graphql-field-suggestion false positive on selection-set syntax hint `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_langfuse_panel_health_json_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping langfuse-panel false positive on generic health-check JSON `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
