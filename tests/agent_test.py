@@ -1339,6 +1339,100 @@ def testNucleiAgent_whenAnIpReceivedWithSamePort_shouldScanOnce(
     assert prepare_targets_mock.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "first_message, second_message",
+    [
+        (
+            message.Message.from_data(
+                "v3.asset.ip.v4",
+                data={"host": "35.219.12.68", "mask": "32", "version": 4},
+            ),
+            message.Message.from_data(
+                "v3.asset.ip.v4.port.service",
+                data={
+                    "host": "35.219.12.68",
+                    "port": 443,
+                    "protocol": "tcp",
+                    "service": "https",
+                    "version": 4,
+                },
+            ),
+        ),
+        (
+            message.Message.from_data(
+                "v3.asset.ip.v4.port.service",
+                data={
+                    "host": "35.219.12.68",
+                    "port": 443,
+                    "protocol": "tcp",
+                    "service": "https",
+                    "version": 4,
+                },
+            ),
+            message.Message.from_data(
+                "v3.asset.ip.v4",
+                data={"host": "35.219.12.68", "mask": "32", "version": 4},
+            ),
+        ),
+        (
+            message.Message.from_data(
+                "v3.asset.ip.v6",
+                data={"host": "2001:db8::1", "mask": "128", "version": 6},
+            ),
+            message.Message.from_data(
+                "v3.asset.ip.v6.port.service",
+                data={
+                    "host": "2001:db8::1",
+                    "port": 443,
+                    "protocol": "tcp",
+                    "service": "https",
+                    "version": 6,
+                },
+            ),
+        ),
+    ],
+)
+def testNucleiAgent_whenSameIpAndPortReceivedAsNetworkAndService_shouldScanOnce(
+    first_message: message.Message,
+    second_message: message.Message,
+    nuclei_agent: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    prepare_targets_mock = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.prepare_targets", return_value=[]
+    )
+    nuclei_agent.process(first_message)
+
+    nuclei_agent.process(second_message)
+
+    assert prepare_targets_mock.call_count == 1
+
+
+def testNucleiAgent_whenDomainAndIpServiceReceivedOnSamePort_shouldScanBoth(
+    scan_message_domain: message.Message,
+    nuclei_agent: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    prepare_targets_mock = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.prepare_targets", return_value=[]
+    )
+    service_message = message.Message.from_data(
+        "v3.asset.ip.v4.port.service",
+        data={
+            "host": "35.219.12.68",
+            "port": 443,
+            "protocol": "tcp",
+            "service": "https",
+            "version": 4,
+        },
+    )
+    nuclei_agent.process(scan_message_domain)
+
+    nuclei_agent.process(service_message)
+
+    assert prepare_targets_mock.call_count == 2
+
+
 def testPrepareTargets_whenMessageIsApiSchema_shouldReturnEndpointUrl(
     scan_message_api_schema: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
