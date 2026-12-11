@@ -2401,6 +2401,140 @@ def testIsGraphqlFieldSuggestionSyntaxHintFp_whenConservativeBranches_returnsExp
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_google_api_key_fp.json",
+)
+def testAgentNuclei_whenGoogleApiKeyInRequestUrl_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `google-api-key` template extracts any `AIza...` string from the response
+    body. Google API keys are public client identifiers that the scanned client sends to
+    Google's own APIs as a `key=` query parameter; Google's error page echoes the requested URL
+    (key included) into the body, which the extractor then matches. Such a finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_google_api_key_real.json",
+)
+def testAgentNuclei_whenGoogleApiKeyInResponseBody_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A Google API key that appears in a response body without being a `key=` query parameter
+    of the request URL (e.g. a server-side key exposed in a config dump) is a genuine exposure
+    and must still be reported: the suppression only covers the request's own public client
+    key."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert "Google API Key" in mock_report_vulnerability.call_args.kwargs["entry"].title
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {"template-id": "some-other-template", "extracted-results": ["AIzaSyX"]},
+            False,
+        ),
+        (
+            {"template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID},
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [],
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["not-a-google-key"],
+                "url": "https://host/path",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"],
+                "url": "https://optimizationguide-pa.googleapis.com/v1:GetModels",
+                "request": "GET /v1:GetModels?key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw HTTP/1.1",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [
+                    "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw",
+                    "AIzaSyOtherKey0000000000000000000000000",
+                ],
+                "request": "GET /v1:GetModels?key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw HTTP/1.1",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"],
+                "request": "GET /v1:GetModels?other=1 HTTP/1.1",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [123],
+                "request": "GET /v1:GetModels?key=123 HTTP/1.1",
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-extracted-results",
+        "empty-extracted-results",
+        "not-a-google-key",
+        "key-in-request-query-param",
+        "mixed-extracted-keys",
+        "key-not-in-request-url",
+        "non-string-extracted-result",
+    ],
+)
+def testIsGoogleApiKeyRequestUrlParamFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a google-api-key finding whose every extracted key is a
+    `key=` query parameter of the request URL; any other template, a key not present in the
+    request URL or a non-string extracted result must stay reportable."""
+    assert (
+        agent_nuclei._is_google_api_key_request_url_param_fp(nuclei_data_dict)
+        is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_langfuse_panel_health_fp.json",
 )
 def testAgentNuclei_whenLangfusePanelMatchesGenericHealthJson_shouldNotReport(
