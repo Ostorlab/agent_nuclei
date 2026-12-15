@@ -368,6 +368,26 @@ def testAgentNuclei_whenIpScanned_emitsExactIpWhereVulnWasFound(
     }
 
 
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ip_url.json")
+def testAgentNuclei_whenFindingOnIpUrl_emitsIpv4Location(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_mock: list[message.Message],
+    scan_message_domain: message.Message,
+    mocker: plugin.MockerFixture,
+) -> None:
+    mocker.patch("subprocess.run", return_value=None)
+
+    nuclei_agent_no_url_scope.process(scan_message_domain)
+
+    assert agent_mock[0].data["vulnerability_location"] == {
+        "ipv4": {"host": "203.0.113.10", "mask": "32", "version": 4}
+    }
+    assert agent_mock[0].data["dna"] == (
+        '{"location": {"ipv4": {"host": "203.0.113.10", "mask": "32", "version": 4}, "metadata": []}, '
+        '"title": "Wappalyzer Technology Detection"}'
+    )
+
+
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ipv6.json")
 def testAgentNuclei_whenIpv6Scanned_emitsExactIpWhereVulnWasFound(
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,

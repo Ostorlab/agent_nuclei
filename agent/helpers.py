@@ -33,59 +33,69 @@ HTTP_SCHEMES = ("http://", "https://")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
-def is_ipv4(potential_ip: str) -> bool:
-    """check if the potential_ip is a valid ipv4.
+def _split_url(value: str) -> parse.SplitResult:
+    """Split a URL, or a `host:port` value without a scheme, so that its host lands in the network location."""
+    parts = parse.urlsplit(value)
+    if parts.netloc == "":
+        parts = parse.urlsplit(f"//{value}")
+    return parts
+
+
+def _build_ip_vuln_location(
+    matched_at: str,
+) -> agent_report_vulnerability_mixin.VulnerabilityLocation | None:
+    """Build the IPv4 or IPv6 location of a matched-at value whose host is an IP, None when the host is not an IP.
+
+    Covers a bare IP (`1.2.3.4`, `2001:db8::1`), an `ip:port` (`1.2.3.4:443`, `[2001:db8::1]:443`) and a URL on an IP
+    (`https://1.2.3.4/path`, `https://[2001:db8::1]:8443/`). The port, when there is one, is kept as metadata.
 
     Args:
-        potential_ip: string.
+        matched_at: The nuclei `matched-at` value.
 
     Returns:
-        - boolean.
+        - VulnerabilityLocation on an IPv4 or IPv6 asset, or None.
     """
-    ip, _ = split_ipv4(potential_ip)
-    try:
-        ipaddress.IPv4Address(ip)
-        return True
-    except ValueError:
-        return False
-
-
-def split_ipv4(potential_ip: str) -> tuple[str, str | None]:
-    """split the potential_ip to get the ip and the port if existed.
-
-    Args:
-        potential_ip: string.
-
-    Returns:
-        - ip, port.
-    """
-    ip = potential_ip
     port = None
-    if ":" in potential_ip:
-        ip, port = potential_ip.split(":", maxsplit=1)
-    return ip, port
-
-
-def is_ipv6(potential_ip: str) -> bool:
-    """check if the potential_ip is a valid ipv6.
-
-    Args:
-        potential_ip: string.
-
-    Returns:
-        - boolean.
-    """
     try:
-        ipaddress.IPv6Address(potential_ip)
-        return True
+        ip = ipaddress.ip_address(matched_at)
+        host = matched_at
     except ValueError:
-        return False
+        try:
+            parts = _split_url(matched_at)
+            host = parts.hostname or ""
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return None
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+
+    metadata = []
+    if port is not None:
+        metadata.append(
+            agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
+                metadata_type=agent_report_vulnerability_mixin.MetadataType.PORT,
+                value=str(port),
+            )
+        )
+    asset: ipv4_asset.IPv4 | ipv6_asset.IPv6
+    if ip.version == 4:
+        asset = ipv4_asset.IPv4(host=host, version=4, mask="32")
+    else:
+        asset = ipv6_asset.IPv6(host=host, version=6, mask="128")
+    return agent_report_vulnerability_mixin.VulnerabilityLocation(
+        asset=asset, metadata=metadata
+    )
 
 
 def build_vuln_location(
     matched_at: str,
 ) -> agent_report_vulnerability_mixin.VulnerabilityLocation | None:
     """Build VulnerabilityLocation based on the asset.
+
+    A finding on an IP is located on an IPv4 or IPv6 asset: the reporting engine refuses an IP as a domain name.
+    A finding on a domain is located on a domain_name asset with its URL as metadata.
 
     Args:
         matched_at: string.
@@ -96,41 +106,26 @@ def build_vuln_location(
     if matched_at is None or matched_at == "":
         logger.debug("Matched at value is absent.")
         return None
-    metadata = []
+    ip_location = _build_ip_vuln_location(matched_at)
+    if ip_location is not None:
+        return ip_location
+
     target = parse.urlparse(matched_at)
-    asset: ipv4_asset.IPv4 | ipv6_asset.IPv6 | domain_asset.DomainName
-    ip = None
-    port = None
-    potential_ip = matched_at
-    if target.scheme != "":
-        potential_ip = potential_ip.replace(f"{target.scheme}://", "")
-    if is_ipv4(potential_ip) is True:
-        ip, port = split_ipv4(potential_ip)
-        asset = ipv4_asset.IPv4(host=str(ip), version=4, mask="32")
-    elif is_ipv6(potential_ip) is True:
-        asset = ipv6_asset.IPv6(host=str(potential_ip), version=6, mask="128")
-    else:
-        full_url = parse.urlunparse(
-            (target.scheme, target.netloc, target.path, "", "", "")
+    full_url = parse.urlunparse((target.scheme, target.netloc, target.path, "", "", ""))
+    metadata = [
+        agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
+            metadata_type=agent_report_vulnerability_mixin.MetadataType.URL,
+            value=full_url,
         )
+    ]
+    if target.port is not None:
         metadata.append(
             agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
-                metadata_type=agent_report_vulnerability_mixin.MetadataType.URL,
-                value=full_url,
+                metadata_type=agent_report_vulnerability_mixin.MetadataType.PORT,
+                value=str(target.port),
             )
         )
-        asset = domain_asset.DomainName(name=prepare_domain_asset(matched_at))
-
-    if target.port is not None or (ip is not None and port is not None):
-        metadata_type = agent_report_vulnerability_mixin.MetadataType.PORT
-        metadata_value = str(target.port) if target.port is not None else port
-        if metadata_value is not None:
-            metadata.append(
-                agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
-                    metadata_type=metadata_type, value=metadata_value
-                )
-            )
-
+    asset = domain_asset.DomainName(name=prepare_domain_asset(matched_at))
     return agent_report_vulnerability_mixin.VulnerabilityLocation(
         asset=asset, metadata=metadata
     )
@@ -153,7 +148,8 @@ def prepare_domain_asset(url: str) -> str:
     )
 
     if canonized_domain is None:
-        return parse.urlparse(url).netloc
+        # The reporting engine refuses a port in a domain name, keep the host only.
+        return _split_url(url).hostname or ""
 
     tld_domain = cast(tld.Result, canonized_domain)
     result_neloc = tld_domain.parsed_url.netloc
