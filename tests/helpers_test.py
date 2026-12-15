@@ -112,6 +112,106 @@ def testBuildVulnLocation_whenMatchedAtHasPath_returnsVulnLocation() -> None:
     assert domain_asset.name == "www.google.com"
 
 
+def testBuildVulnLocation_whenIpv4UrlWithPath_returnsIpv4Location() -> None:
+    matched_at = "https://203.0.113.10/"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "ipv4": {"host": "203.0.113.10", "version": 4, "mask": "32"},
+        "metadata": [],
+    }
+
+
+def testBuildVulnLocation_whenIpv4UrlWithPortAndPath_returnsIpv4LocationWithPortMetadata() -> (
+    None
+):
+    matched_at = "http://203.0.113.10:8080/admin"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "ipv4": {"host": "203.0.113.10", "version": 4, "mask": "32"},
+        "metadata": [{"type": "PORT", "value": "8080"}],
+    }
+
+
+def testBuildVulnLocation_whenIpv6UrlLiteral_returnsIpv6Location() -> None:
+    matched_at = "https://[2001:db8::1]/"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "ipv6": {"host": "2001:db8::1", "version": 6, "mask": "128"},
+        "metadata": [],
+    }
+
+
+def testBuildVulnLocation_whenIpv6UrlWithPort_returnsIpv6LocationWithPortMetadata() -> (
+    None
+):
+    matched_at = "https://[2001:db8::1]:8443/login"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "ipv6": {"host": "2001:db8::1", "version": 6, "mask": "128"},
+        "metadata": [{"type": "PORT", "value": "8443"}],
+    }
+
+
+def testBuildVulnLocation_whenIpv6WithPortWithoutScheme_returnsIpv6LocationWithPortMetadata() -> (
+    None
+):
+    matched_at = "[2001:db8::1]:443"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "ipv6": {"host": "2001:db8::1", "version": 6, "mask": "128"},
+        "metadata": [{"type": "PORT", "value": "443"}],
+    }
+
+
+def testBuildVulnLocation_whenDomainUrlWithPort_returnsDomainNameWithUrlAndPortMetadata() -> (
+    None
+):
+    matched_at = "https://example.com:8443/login"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "domain_name": {"name": "example.com"},
+        "metadata": [
+            {"type": "URL", "value": "https://example.com:8443/login"},
+            {"type": "PORT", "value": "8443"},
+        ],
+    }
+
+
+def testBuildVulnLocation_whenDomainSuffixUnknownWithPort_returnsDomainNameWithoutPort() -> (
+    None
+):
+    matched_at = "https://intranet.local:8443/"
+
+    vuln_location = helpers.build_vuln_location(matched_at)
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "domain_name": {"name": "intranet.local"},
+        "metadata": [
+            {"type": "URL", "value": "https://intranet.local:8443/"},
+            {"type": "PORT", "value": "8443"},
+        ],
+    }
+
+
 def testComputeDna_whenVulnerabilityTitleAndDomainName_returnsDna() -> None:
     """Ensure that when vulnerability_title and vuln_location is domain name, ComputeDna returns a valid DNA."""
     vulnerability_title = "Vulnerability Title Domain Name"
