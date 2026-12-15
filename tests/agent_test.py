@@ -3,6 +3,7 @@
 import json
 import pathlib
 import subprocess
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -365,6 +366,26 @@ def testAgentNuclei_whenIpScanned_emitsExactIpWhereVulnWasFound(
     assert agent_mock[0].data["vulnerability_location"] == {
         "ipv4": {"host": "45.33.32.83", "mask": "32", "version": 4}
     }
+
+
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ip_url.json")
+def testAgentNuclei_whenFindingOnIpUrl_emitsIpv4Location(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_mock: list[message.Message],
+    scan_message_domain: message.Message,
+    mocker: plugin.MockerFixture,
+) -> None:
+    mocker.patch("subprocess.run", return_value=None)
+
+    nuclei_agent_no_url_scope.process(scan_message_domain)
+
+    assert agent_mock[0].data["vulnerability_location"] == {
+        "ipv4": {"host": "203.0.113.10", "mask": "32", "version": 4}
+    }
+    assert agent_mock[0].data["dna"] == (
+        '{"location": {"ipv4": {"host": "203.0.113.10", "mask": "32", "version": 4}, "metadata": []}, '
+        '"title": "Wappalyzer Technology Detection"}'
+    )
 
 
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ipv6.json")
@@ -1063,6 +1084,29 @@ def testAgentNuclei_whenDnsWafDetectMatchesCloudflareNameservers_shouldNotReport
     """The upstream `dns-waf-detect` template's `cloudflare` matcher reports a DNS WAF whenever
     the DNS answer carries a Cloudflare nameserver (`ns.cloudflare.com`), which only indicates
     ordinary authoritative DNS hosting, so the finding is a false positive and must not be
+    reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_waf_detect_apache_fp.json"
+)
+def testAgentNuclei_whenWafDetectMatchesApacheGenericPage_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `waf-detect` template's `apachegeneric` matcher fires on generic Apache page
+    content -- the word `apache`, a permission/not-found phrase, or a bare `<title>403 Forbidden
+    </title>` -- which any Apache-hosted error page (here a Django CSRF rejection served by
+    uvicorn) produces, with no WAF signature, so the finding is a false positive and must not be
     reported."""
     mocker.patch("subprocess.run", return_value=None)
     mock_report_vulnerability = mocker.patch(
@@ -2051,6 +2095,53 @@ def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesApplicationPage_shouldR
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_hsts_plaintext_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesPlaintextHttpHsts_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template also reports the absence of the
+    Strict-Transport-Security header on plaintext HTTP responses. Browsers ignore HSTS on non-TLS
+    responses, so an HSTS requirement over http:// is meaningless and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_hsts_https.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesHttpsHsts_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An https:// application page that omits Strict-Transport-Security must still be reported:
+    the plaintext-HSTS suppression only covers http:// responses."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_weak_hsts_duplicate_fp.json",
 )
 def testAgentNuclei_whenWeakHstsMatchesDuplicateCompliantHeader_shouldNotReport(
@@ -2115,3 +2206,655 @@ def testAgentNuclei_whenParsingStsMaxAge_shouldReturnSecondsOrNone(
 ) -> None:
     """The max-age attribute of an STS header value drives the weak-HSTS suppression."""
     assert agent_nuclei._sts_max_age(header_value) == expected
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_tech_detect_vercel_fp.json"
+)
+def testAgentNuclei_whenTechDetectMatchesVercelCheckpoint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `tech-detect` template fingerprints the technology of the first page it
+    receives. When Vercel's Security Checkpoint answers with its own Astro-built 403 challenge
+    interstitial instead of the application's page, the detected Astro is Vercel's, not the
+    target's, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_tech_detect_astro.json"
+)
+def testAgentNuclei_whenTechDetectMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine Astro application page (no Vercel Security Checkpoint challenge headers) must
+    still be reported: the tech-detect suppression only covers CDN/WAF challenge interstitials."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Wappalyzer Technology Detection"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_jboss_verb_bypass_vercel_fp.json",
+)
+def testAgentNuclei_whenJBossVerbBypassMatchesVercelCheckpoint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `CVE-2010-0738` template reports a JBoss web-console authentication bypass from
+    a differing HEAD/GET status code on /web-console/ServerInfo.jsp. When Vercel's Security
+    Checkpoint answers the GET with its own 403 challenge interstitial while the HEAD passes
+    through, the status delta is the Vercel WAF's, not a JBoss console's, so the finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_jboss_verb_bypass_real.json",
+)
+def testAgentNuclei_whenJBossVerbBypassMatchesApplicationPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine JBoss web-console verb-bypass response (no Vercel Security Checkpoint challenge
+    headers) must still be reported: the JBoss verb-bypass suppression only covers Vercel challenge
+    interstitials."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "JBoss JMX/Web Console - Authentication Bypass via HTTP Verb Tampering"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_image_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImage_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template checks document-level headers
+    (cross-origin-embedder-policy, ...) on any response whatever its content type. A static media
+    response (image/jpeg from a CDN) is never rendered as a document, so a missing document-level
+    header there is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_image_hsts.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesStaticImageHsts_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A missing Strict-Transport-Security header on a static media response must still be
+    reported: HSTS is a host-level policy that a browser applies to the host regardless of the
+    response content type, so the static-media suppression excludes the strict-transport-security
+    matcher."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_svg.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesSvg_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An `image/svg+xml` response is an active XML document when navigated to directly, so a
+    missing document-level header there is a genuine finding and must still be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_syntax_hint_fp.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `graphql-field-suggestion` template fires on any error body containing `Did
+    you mean`. The selection-set validation error (`Field "__schema" of type "Query" must have a
+    selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
+    its suggestion is a syntax hint (a selection set), not a schema field name, so no field
+    suggestion is disclosed and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_graphql_field_suggestion_real.json",
+)
+def testAgentNuclei_whenGraphqlFieldSuggestionMatchesFieldNameSuggestion_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response whose `Did you mean` suggests an actual schema field name (a bare identifier,
+    e.g. `Did you mean "directives"?`) is a genuine field-suggestion disclosure and must still be
+    reported: the syntax-hint suppression only covers selection-set hints."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "GraphQL Field Suggestion Information Disclosure"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": 'Did you mean "x { ... }"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": "no suggestion in this body",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Field \\"__schema\\" of type \\"Query\\" must have a selection of '
+                'subfields. Did you mean \\"__schema { ... }\\"?',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"__schema { ... }\\"? Did you mean \\"directives\\"?',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID,
+                "response": 'Did you mean \\"fieldA, fieldB\\"?',
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "no-suggestion",
+        "selection-set-only",
+        "mixed-selection-set-and-field",
+        "comma-separated-field-names",
+    ],
+)
+def testIsGraphqlFieldSuggestionSyntaxHintFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response whose every `Did you mean` suggestion is a
+    selection-set syntax hint; a genuine field-name suggestion, a mixed body or a malformed
+    event must stay reportable."""
+    assert (
+        agent_nuclei._is_graphql_field_suggestion_syntax_hint_fp(nuclei_data_dict)
+        is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_google_api_key_fp.json",
+)
+def testAgentNuclei_whenGoogleApiKeyInRequestUrl_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `google-api-key` template extracts any `AIza...` string from the response
+    body. Google API keys are public client identifiers that the scanned client sends to
+    Google's own APIs as a `key=` query parameter; Google's error page echoes the requested URL
+    (key included) into the body, which the extractor then matches. Such a finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_google_api_key_real.json",
+)
+def testAgentNuclei_whenGoogleApiKeyInResponseBody_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A Google API key that appears in a response body without being a `key=` query parameter
+    of the request URL (e.g. a server-side key exposed in a config dump) is a genuine exposure
+    and must still be reported: the suppression only covers the request's own public client
+    key."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert "Google API Key" in mock_report_vulnerability.call_args.kwargs["entry"].title
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {"template-id": "some-other-template", "extracted-results": ["AIzaSyX"]},
+            False,
+        ),
+        (
+            {"template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID},
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [],
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["not-a-google-key"],
+                "url": "https://host/path",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"],
+                "url": "https://optimizationguide-pa.googleapis.com/v1:GetModels",
+                "request": "GET /v1:GetModels?key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw HTTP/1.1",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [
+                    "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw",
+                    "AIzaSyOtherKey0000000000000000000000000",
+                ],
+                "request": "GET /v1:GetModels?key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw HTTP/1.1",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": ["AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"],
+                "request": "GET /v1:GetModels?other=1 HTTP/1.1",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.GOOGLE_API_KEY_TEMPLATE_ID,
+                "extracted-results": [123],
+                "request": "GET /v1:GetModels?key=123 HTTP/1.1",
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-extracted-results",
+        "empty-extracted-results",
+        "not-a-google-key",
+        "key-in-request-query-param",
+        "mixed-extracted-keys",
+        "key-not-in-request-url",
+        "non-string-extracted-result",
+    ],
+)
+def testIsGoogleApiKeyRequestUrlParamFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a google-api-key finding whose every extracted key is a
+    `key=` query parameter of the request URL; any other template, a key not present in the
+    request URL or a non-string extracted result must stay reportable."""
+    assert (
+        agent_nuclei._is_google_api_key_request_url_param_fp(nuclei_data_dict)
+        is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_langfuse_panel_health_fp.json",
+)
+def testAgentNuclei_whenLangfusePanelMatchesGenericHealthJson_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `langfuse-panel` template's third matcher fires on any 200 application/json
+    response whose body contains `"status":"OK"` and `"version"`, a generic service health-check
+    signature. A Lokalise OTA health document carries it without any genuine Langfuse marker,
+    so the detected-panel claim is not supported and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_langfuse_panel_real.json",
+)
+def testAgentNuclei_whenLangfusePanelMatchesGenuineUi_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine Langfuse panel page carries the `<title>Langfuse</title>` marker and must still
+    be reported: the health-check-JSON suppression only covers the bare generic signature."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Langfuse Panel - Detect"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                '{"version":"1"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!DOCTYPE html><html><head><title>Langfuse</title></head></html>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                "X-Langfuse-Sdk-Server-Version: 3.0.0\r\n\r\n"
+                '{"version":"1","status":"OK"}',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.LANGFUSE_PANEL_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                "\r\n"
+                '{"version":"472@2026-12-04T10:17:44Z","gitCommitSha":"cd2912b",'
+                '"status":"OK","checks":{"redis":"HEALTHY"},"heartbeat":"HEALTHY"}',
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "non-json-content-type",
+        "missing-version",
+        "missing-status-ok",
+        "langfuse-title-marker",
+        "langfuse-sdk-header-marker",
+        "generic-health-check-signature",
+    ],
+)
+def testIsLangfusePanelHealthJsonFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response that carries the bare health-check signature
+    and no genuine Langfuse marker; a response with a `<title>langfuse` body or an
+    `x-langfuse-` header, a non-JSON content type, an incomplete signature or a malformed
+    event must stay reportable."""
+    assert agent_nuclei._is_langfuse_panel_health_json_fp(nuclei_data_dict) is expected
+
+
+def testWriteSystemResolvers_whenResolvConfHasNameservers_writesIpv4OnesOnce(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Test the IPv4 nameservers are written in nuclei's format, without duplicates,
+    IPv6 entries, comments or options."""
+    resolv_conf = tmp_path / "resolv.conf"
+    resolv_conf.write_text(
+        "# generated by Docker\n"
+        "nameserver 127.0.0.11\n"
+        "nameserver fd00::1\n"
+        "nameserver 10.0.0.2\n"
+        "nameserver 127.0.0.11\n"
+        "nameserver not-an-ip\n"
+        "options ndots:0\n"
+    )
+    resolvers_file = tmp_path / "resolvers.txt"
+
+    result = agent_nuclei.write_system_resolvers(resolv_conf, resolvers_file)
+
+    assert result == str(resolvers_file)
+    assert resolvers_file.read_text() == "127.0.0.11:53\n10.0.0.2:53\n"
+
+
+@pytest.mark.parametrize(
+    "content", [None, "", "options ndots:0\n", "nameserver fd00::1\n"]
+)
+def testWriteSystemResolvers_whenNoIpv4Nameserver_returnsNone(
+    tmp_path: pathlib.Path, content: str | None
+) -> None:
+    """Test a missing resolv.conf or one without an IPv4 nameserver keeps nuclei's
+    default resolvers."""
+    resolv_conf = tmp_path / "resolv.conf"
+    if content is not None:
+        resolv_conf.write_text(content)
+    resolvers_file = tmp_path / "resolvers.txt"
+
+    assert agent_nuclei.write_system_resolvers(resolv_conf, resolvers_file) is None
+    assert resolvers_file.exists() is False
+
+
+def testRunCommand_whenSystemResolversExist_passesThemToNuclei(
+    nuclei_agent_args: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test nuclei gets the container's resolvers, so its DNS templates don't query
+    public resolvers directly."""
+    mocker.patch.object(
+        agent_nuclei, "write_system_resolvers", return_value="/tmp/nuclei_resolvers.txt"
+    )
+    run_mock = mocker.patch("subprocess.run")
+
+    nuclei_agent_args._run_command(["example.com"])
+
+    command = run_mock.call_args.args[0]
+    resolvers_index = command.index("-r")
+    assert command[resolvers_index + 1] == "/tmp/nuclei_resolvers.txt"

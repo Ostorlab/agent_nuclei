@@ -14,6 +14,16 @@ from agent import agent_nuclei, helpers
 
 
 @pytest.fixture(autouse=True)
+def no_system_resolvers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Keeps the nuclei command free of the test machine's resolvers, individual tests override it."""
+    monkeypatch.setattr(
+        agent_nuclei, "RESOLV_CONF_PATH", tmp_path / "missing_resolv.conf"
+    )
+
+
+@pytest.fixture(autouse=True)
 def reachable_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     """Treats every target as reachable so tests never open real connections, individual tests override it."""
     monkeypatch.setattr(helpers, "is_target_reachable", lambda *_args, **_kwargs: True)

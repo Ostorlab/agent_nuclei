@@ -42,8 +42,54 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 OUTPUT_PATH = "/tmp/result_nuclei.json"
+RESOLV_CONF_PATH = pathlib.Path("/etc/resolv.conf")
+RESOLVERS_PATH = pathlib.Path("/tmp/nuclei_resolvers.txt")
+DNS_PORT = 53
 
 SCHEME_TO_PORT = {"http": 80, "https": 443}
+
+
+def write_system_resolvers(
+    resolv_conf_path: pathlib.Path | None = None,
+    resolvers_path: pathlib.Path | None = None,
+) -> str | None:
+    """Write the container's IPv4 nameservers to a nuclei resolvers file.
+
+    Without `-r`, nuclei's DNS templates query its built-in public resolvers (1.1.1.1,
+    8.8.8.8, ...) directly, which the scan firewall's allow-only mode rejects. Its other
+    lookups already prefer the container's resolvers.
+
+    Args:
+        resolv_conf_path: Path of the resolv.conf file to read, RESOLV_CONF_PATH by default.
+        resolvers_path: Path of the resolvers file to write, RESOLVERS_PATH by default.
+
+    Returns:
+        The path of the resolvers file, or None when there is no IPv4 nameserver, in which
+        case nuclei keeps its default resolvers.
+    """
+    resolv_conf_path = resolv_conf_path or RESOLV_CONF_PATH
+    resolvers_path = resolvers_path or RESOLVERS_PATH
+    try:
+        lines = resolv_conf_path.read_text().splitlines()
+    except OSError:
+        return None
+    resolvers: list[str] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "nameserver":
+            continue
+        try:
+            address = ipaddress.ip_address(parts[1])
+        except ValueError:
+            continue
+        resolver = f"{address}:{DNS_PORT}"
+        if address.version == 4 and resolver not in resolvers:
+            resolvers.append(resolver)
+    if len(resolvers) == 0:
+        return None
+    resolvers_path.write_text("\n".join(resolvers) + "\n")
+    return str(resolvers_path)
+
 
 NUCLEI_RISK_MAPPING = {
     "critical": agent_report_vulnerability_mixin.RiskRating.CRITICAL,
@@ -96,6 +142,12 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # so an EOL version match labels an unsupported PHP branch as an active crash without any evidence
 # of the longjmp/OOM condition or exploit success. The active-crash claim is not supported by the
 # stored evidence.
+# waf-detect's apachegeneric matcher fires on generic Apache page content -- the word `apache`, a
+# `you don't have permission to access` / `was not found on this server` phrase, an Apache server
+# signature, or a bare `<title>403 Forbidden</title>` -- which any Apache-hosted server or
+# framework error page (e.g. a Django CSRF rejection served by uvicorn) produces and which says
+# nothing about a web application firewall. Real Apache WAFs (mod_security) are caught by the
+# template's separate modsecurity matcher.
 KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("form-detection", None),
     ("google-client-id", None),
@@ -106,6 +158,7 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("CVE-2022-44727", "lglaw-v1-sqli"),
     ("CVE-2022-44727", "lglaw-v2-sqli"),
     ("dns-waf-detect", "cloudflare"),
+    ("waf-detect", "apachegeneric"),
 }
 
 # The upstream self-signed-ssl template reports a certificate as self-signed whenever the
@@ -186,6 +239,24 @@ BENIGN_FLAG_RESOURCE_RE = re.compile(r"nuds_flags_[a-z]+", re.IGNORECASE)
 # error responses; a successful (2xx) application page keeps its finding reported.
 HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
 
+# The upstream http-missing-security-headers template also reports the absence of the
+# Strict-Transport-Security (HSTS) header on plaintext HTTP responses. Browsers ignore HSTS on
+# non-TLS responses (RFC 6797: a user agent only processes HSTS received over a secure
+# connection), so requiring HSTS over an http:// connection is meaningless and the finding is a
+# false positive. The suppression is scoped to the strict-transport-security matcher on a
+# plaintext HTTP scheme; an https:// response missing HSTS keeps its finding reported.
+STRICT_TRANSPORT_SECURITY_MATCHER = "strict-transport-security"
+
+# The upstream http-missing-security-headers template also checks each document-level security
+# header (content-security-policy, cross-origin-embedder-policy, x-frame-options, ...) on ANY
+# response, whatever its Content-Type. A static media response (an image/*, video/*, audio/* or
+# font/* served from a CDN, e.g. image/jpeg) is never rendered as a document, so document-level
+# controls have no effect on it and flagging their absence there is a false positive. The
+# suppression is scoped to static media Content-Types; the strict-transport-security matcher
+# (host-level, applies to the whole host regardless of Content-Type) keeps its finding reported.
+# SVG is excluded because a directly navigated image/svg+xml response is an active XML document.
+STATIC_MEDIA_CONTENT_TYPE_PREFIXES = ("image/", "video/", "audio/", "font/")
+
 # The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
 # max-age is below one year (its matcher regex only accepts max-age < 31536000). Per RFC 6797
 # section 8.4 a user agent processes only the FIRST Strict-Transport-Security header field, so a
@@ -195,6 +266,63 @@ HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID = "http-missing-security-headers"
 WEAK_HSTS_DETECT_TEMPLATE_ID = "weak-hsts-detect"
 ONE_YEAR_SECONDS = 31536000
 
+# The upstream tech-detect template fingerprints a website's technology stack from the first page
+# it receives (a single GET of the base URL). When a scanned host sits behind Vercel's Security
+# Checkpoint, Vercel answers the probe with its own 403 bot-challenge interstitial (`Server:
+# Vercel`, `X-Vercel-Mitigated: challenge`, title "Vercel Security Checkpoint"). Vercel builds that
+# challenge page with Astro, so the template's `astro` matcher fires on the `data-astro-cid`
+# attributes of Vercel's page rather than on the scanned application, which was never reached. Any
+# technology detected on such a response is misattributed to the target, so the finding is
+# suppressed when the response is a Vercel Security Checkpoint challenge page.
+TECH_DETECT_TEMPLATE_ID = "tech-detect"
+
+# The upstream CVE-2010-0738 template reports a JBoss JMX/Web Console authentication bypass when
+# a probe to /web-console/ServerInfo.jsp (or /jmx-console/...) returns a differing status code for
+# HEAD versus GET (e.g. HEAD=200, GET=403), assuming a JBoss deployment whose security constraint
+# only enumerates GET/POST. When the scanned host sits behind Vercel's Security Checkpoint, Vercel
+# answers the GET with its own 403 bot-challenge interstitial while the HEAD passes through, so the
+# verb-tampering delta is the Vercel WAF's, not a JBoss web console's. The stored response is a
+# Vercel challenge page (`Server: Vercel`, `X-Vercel-Mitigated: challenge`), not a JBoss page, so
+# the finding is suppressed when the response is a Vercel Security Checkpoint challenge page.
+JBOSS_VERB_BYPASS_TEMPLATE_ID = "CVE-2010-0738"
+VERCEL_SERVER_HEADER_VALUE = "vercel"
+VERCEL_MITIGATED_HEADER = "x-vercel-mitigated"
+
+# The upstream graphql-field-suggestion template POSTs a query with a typo'd field (`directive`
+# inside `__schema`) and fires when the error body contains the words `Did you mean`, whatever the
+# error is. GraphQL's selection-set validation error (`Field "__schema" of type "Query" must have
+# a selection of subfields. Did you mean "__schema { ... }"?`) also contains `Did you mean`, but
+# its suggestion is a syntax hint (a selection set, `__schema { ... }`), not a field name, so no
+# schema field name is disclosed. Such a finding is a false positive and is suppressed only when
+# every `Did you mean` suggestion in the response is a selection-set syntax hint; a response that
+# suggests an actual field/type/argument name (a bare identifier, e.g. `Did you mean
+# "directives"?`) keeps its finding reported.
+GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID = "graphql-field-suggestion"
+
+# The upstream google-api-key template is an extractor-only template whose regex
+# `AIza[0-9A-Za-z\-_]{35}` pulls any Google API key format string out of the response body.
+# Google API keys are PUBLIC client identifiers: they are shipped inside client applications and
+# sent to Google's own APIs as a `key=` query parameter, and access is enforced by API
+# restrictions, never by the key's secrecy (the org's agent_secrets only reports a key when a
+# live probe validates it, and agent_sensitive_info_detector strips `key=<AIza...>` from URLs as
+# a systematic false positive). When a dynamic scan forwards the app's request URL -- which
+# carries the key as a `key=` query parameter -- to nuclei, Google's error page (e.g. the 404
+# page) echoes the requested URL, key included, back into the body, which the extractor then
+# matches. Such a finding is a false positive and is suppressed only when every extracted key is
+# the value of a `key=` query parameter of the request URL itself; a key that appears in a
+# response body without being a request `key=` parameter (e.g. a server-side key exposed in a
+# config dump) keeps its finding reported.
+GOOGLE_API_KEY_TEMPLATE_ID = "google-api-key"
+
+# The upstream langfuse-panel template detects a Langfuse panel from any of: a `<title>langfuse`
+# body, an `x-langfuse-` response header, or (its third matcher) a 200 application/json response
+# whose body contains both `"status":"OK"` and `"version"`. That third signature is a generic
+# service health check -- used by countless non-Langfuse services (e.g. a Lokalise OTA health
+# document) -- so a response that carries no genuine Langfuse marker does not support the
+# detected-panel claim and the finding is a false positive. The suppression mirrors the bare
+# health-check signature and preserves the genuine markers: a response with a `<title>langfuse`
+# body or an `x-langfuse-` header keeps its finding reported.
+LANGFUSE_PANEL_TEMPLATE_ID = "langfuse-panel"
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -596,6 +724,138 @@ def _extract_status_code(response: str) -> int | None:
     return None
 
 
+def _graphql_field_suggestions(response: str) -> list[str]:
+    """Extract the suggested name of each `Did you mean` in a GraphQL error response.
+
+    The error body is JSON, so the suggestion text is wrapped in escaped quotes
+    (`\"`). GraphQL suggests either a field/type/argument/operation name (a bare
+    identifier, possibly several separated by commas) or a selection-set syntax
+    hint (`<field> { ... }`).
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        The first suggested text of each `Did you mean` occurrence, in order.
+    """
+    return re.findall(r'Did you mean \\?"([^"]*)\\"?', response)
+
+
+def _is_graphql_field_suggestion_syntax_hint_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a graphql-field-suggestion finding matched a selection-set syntax hint.
+
+    The upstream template fires on any error body containing `Did you mean`. The
+    selection-set validation error (`Field "x" of type "Y" must have a selection
+    of subfields. Did you mean "x { ... }"?`) also contains `Did you mean`, but
+    its suggestion is a syntax hint whose name is followed by a selection set
+    (`{`), not a schema field name, so no field-suggestion disclosure occurred.
+    The finding is a false positive and is suppressed only when every `Did you
+    mean` suggestion in the response is a selection-set syntax hint; a suggestion
+    of an actual field/type/argument/operation name (a bare identifier, e.g.
+    `Did you mean "directives"?`) keeps the finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a graphql-field-suggestion false positive whose
+        only `Did you mean` suggestions are selection-set syntax hints.
+    """
+    if nuclei_data_dict.get("template-id") != GRAPHQL_FIELD_SUGGESTION_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    suggestions = _graphql_field_suggestions(response)
+    if len(suggestions) == 0:
+        return False
+    return all("{" in suggestion for suggestion in suggestions)
+
+
+def _is_google_api_key_request_url_param_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a google-api-key finding is a public client key sent as a request URL param.
+
+    The upstream google-api-key template is an extractor-only template: its regex
+    `AIza[0-9A-Za-z\\-_]{35}` extracts any Google API key format string from the response
+    body. Google API keys are public client identifiers that a client application ships
+    with and sends to Google's own APIs as a `key=` query parameter; when a dynamic scan
+    forwards the app's request URL (key included) to nuclei, Google's error page echoes
+    the requested URL, key included, back into the response body, which the extractor
+    then matches. Such a finding is a false positive and is suppressed only when every
+    extracted key is the value of a `key=` query parameter of the request URL itself (as
+    seen in the url/matched-at/curl-command/request fields); a key that appears in a
+    response body without being a request `key=` parameter (e.g. a server-side key
+    exposed in a config dump) keeps the finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when every extracted Google API key is a `key=` query parameter of the request URL.
+    """
+    if nuclei_data_dict.get("template-id") != GOOGLE_API_KEY_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return False
+    url_text = " ".join(
+        str(nuclei_data_dict.get(field) or "")
+        for field in ("url", "matched-at", "curl-command", "request")
+    )
+    if url_text == "":
+        return False
+    url_key_params = set(re.findall(r"[?&]key=([^&#\s\"']+)", url_text))
+    if len(url_key_params) == 0:
+        return False
+    return all(
+        isinstance(result, str) and result in url_key_params
+        for result in extracted_results
+    )
+
+
+def _is_langfuse_panel_health_json_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a langfuse-panel finding matched a generic JSON health check.
+
+    The upstream langfuse-panel template detects a Langfuse panel from any of: a
+    `<title>langfuse` body, an `x-langfuse-` response header, or a 200 application/json
+    response whose body contains both `"status":"OK"` and `"version"`. That third
+    signature is a generic service health check used by countless non-Langfuse services
+    (e.g. a Lokalise OTA health document), so a response carrying it without a genuine
+    Langfuse marker does not support the detected-panel claim and the finding is a false
+    positive. The response is suppressed only when the health-check signature is present
+    and none of the genuine Langfuse markers is; a response with a `<title>langfuse` body
+    or an `x-langfuse-` header keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a langfuse-panel false positive on a generic JSON health
+        check.
+    """
+    if nuclei_data_dict.get("template-id") != LANGFUSE_PANEL_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    header_block, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        body = ""
+    if "<title>langfuse" in body.lower():
+        return False
+    if "x-langfuse-" in header_block.lower():
+        return False
+    return (
+        '"status":"OK"' in body
+        and '"version"' in body
+        and "application/json" in header_block.lower()
+    )
+
+
 def _is_http_missing_security_headers_error_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
@@ -623,6 +883,73 @@ def _is_http_missing_security_headers_error_fp(
     if status_code is None:
         return False
     return status_code >= 400
+
+
+def _is_http_missing_security_headers_hsts_plaintext_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-HSTS finding fired on a plaintext HTTP response.
+
+    The upstream http-missing-security-headers template reports the absence of the
+    Strict-Transport-Security (HSTS) header on plaintext HTTP responses too. Browsers ignore HSTS on
+    non-TLS responses, so an HSTS header over http:// is never honored and requiring one there is
+    meaningless; the finding is a false positive. The suppression is scoped to the
+    strict-transport-security matcher on a plaintext HTTP scheme; an https:// response missing HSTS
+    keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on a plaintext
+        HTTP response.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    if nuclei_data_dict.get("matcher-name") != STRICT_TRANSPORT_SECURITY_MATCHER:
+        return False
+    return nuclei_data_dict.get("scheme") == "http"
+
+
+def _is_http_missing_security_headers_static_media_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-security-header finding matched a static media response.
+
+    The upstream http-missing-security-headers template reports the absence of each security
+    header whatever the response Content-Type. A static media response (e.g. an image/jpeg
+    served from a CDN) is never rendered as a document: the document-level controls the template
+    checks (cross-origin-embedder-policy, ...) have no effect on it, so their absence there does
+    not reflect the application's header posture and the finding is a false positive. The
+    suppression is scoped to static media Content-Types and excludes the
+    strict-transport-security matcher, which is a host-level policy a browser applies to the
+    host regardless of response content type (and which the plaintext-HSTS guard already
+    narrows to http). A non-media response (e.g. text/html) keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on a static
+        media response.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    if nuclei_data_dict.get("matcher-name") == STRICT_TRANSPORT_SECURITY_MATCHER:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    content_type = _extract_header_value(response, "content-type")
+    if content_type is None:
+        return False
+    normalized_content_type = content_type.lower().split(";", 1)[0].strip()
+    # SVG is the one media type that is rendered as an active XML document when a
+    # browser navigates to it directly, so document-level controls still apply and
+    # its missing headers remain a genuine finding.
+    if normalized_content_type == "image/svg+xml":
+        return False
+    return normalized_content_type.startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
 
 
 def _extract_sts_header_values(response: str) -> list[str]:
@@ -688,6 +1015,78 @@ def _is_weak_hsts_compliant_first_header_fp(
     if first_max_age is None:
         return False
     return first_max_age >= ONE_YEAR_SECONDS
+
+
+def _is_vercel_security_checkpoint(response: str) -> bool:
+    """Tell whether a raw HTTP response is a Vercel Security Checkpoint challenge page.
+
+    Vercel's Security Checkpoint serves its bot-challenge interstitial with a `Server: Vercel`
+    banner and an `X-Vercel-Mitigated: challenge` header. The page is Vercel infrastructure, not
+    the scanned application.
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        True when the response is a Vercel Security Checkpoint challenge page.
+    """
+    server = _extract_header_value(response, "server")
+    if server is None or server.lower() != VERCEL_SERVER_HEADER_VALUE:
+        return False
+    mitigated = _extract_header_value(response, VERCEL_MITIGATED_HEADER)
+    return mitigated is not None and "challenge" in mitigated.lower()
+
+
+def _is_tech_detect_cdn_challenge_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a tech-detect finding fired on a CDN/WAF challenge page.
+
+    The upstream tech-detect template fingerprints the technology stack of the first page it
+    receives. When a host sits behind Vercel's Security Checkpoint, the response is Vercel's own
+    challenge interstitial (built with Astro) rather than the application's page, so any technology
+    detected there is the challenge page's framework, not the target's stack. Such a finding is a
+    false positive and is suppressed only when the response is a Vercel Security Checkpoint page; a
+    technology detected on the application's own page keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a tech-detect false positive on a Vercel challenge page.
+    """
+    if nuclei_data_dict.get("template-id") != TECH_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _is_vercel_security_checkpoint(response)
+
+
+def _is_jboss_verb_bypass_vercel_challenge_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a JBoss verb-bypass finding fired on a Vercel challenge page.
+
+    The upstream CVE-2010-0738 template reports a JBoss web-console authentication bypass from a
+    differing HEAD/GET status code on /web-console/ServerInfo.jsp (HEAD=200, GET=403), assuming a
+    JBoss deployment. When a host sits behind Vercel's Security Checkpoint, Vercel answers the GET
+    with its own 403 bot-challenge interstitial while the HEAD passes through, so the status delta
+    is the Vercel WAF's and the stored response is a Vercel challenge page rather than a JBoss
+    console. Such a finding is a false positive and is suppressed only when the response is a Vercel
+    Security Checkpoint page; a genuine verb-bypass response on an actual JBoss console keeps its
+    finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a JBoss verb-bypass false positive on a Vercel challenge page.
+    """
+    if nuclei_data_dict.get("template-id") != JBOSS_VERB_BYPASS_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _is_vercel_security_checkpoint(response)
 
 
 @dataclasses.dataclass
@@ -900,9 +1299,62 @@ class AgentNuclei(
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
+                if (
+                    _is_http_missing_security_headers_hsts_plaintext_fp(
+                        nuclei_data_dict
+                    )
+                    is True
+                ):
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on plaintext HTTP `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_http_missing_security_headers_static_media_fp(nuclei_data_dict)
+                    is True
+                ):
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on static media response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
                 if _is_weak_hsts_compliant_first_header_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping weak-hsts-detect false positive on compliant first header `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_tech_detect_cdn_challenge_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping tech-detect false positive on CDN/WAF challenge page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_jboss_verb_bypass_vercel_challenge_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping JBoss verb-bypass false positive on Vercel challenge page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_graphql_field_suggestion_syntax_hint_fp(nuclei_data_dict)
+                    is True
+                ):
+                    logger.info(
+                        "Skipping graphql-field-suggestion false positive on selection-set syntax hint `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_google_api_key_request_url_param_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping google-api-key false positive on public client key in request URL `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_langfuse_panel_health_json_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping langfuse-panel false positive on generic health-check JSON `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
@@ -1278,6 +1730,9 @@ class AgentNuclei(
             for item in chunk:
                 command.extend(["-u", item])
             command.extend(["-j", "-irr", "-silent", "-o", OUTPUT_PATH])
+            resolvers_path = write_system_resolvers()
+            if resolvers_path is not None:
+                command.extend(["-r", resolvers_path])
             command.extend(
                 [
                     "-max-host-error",
