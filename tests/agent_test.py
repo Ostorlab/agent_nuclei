@@ -2862,7 +2862,7 @@ def testRunCommand_whenSystemResolversExist_passesThemToNuclei(
 
 @pytest.mark.parametrize(
     "url",
-    ["https://[::1]/a", "https://user:pw@example.com/a", "https://example.com:bad/a"],
+    ["https://[::1]/a", "https://user:pw@example.com/a"],
 )
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
 def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_runsScanWithoutRaising(
@@ -2886,7 +2886,6 @@ def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_runsScanWithoutRaising(
     [
         ("https://[::1]/a", "https_::1_443"),
         ("https://user:pw@example.com/a", "https_example.com_443"),
-        ("https://example.com:bad/a", "https_example.com_443"),
     ],
 )
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
@@ -2905,13 +2904,8 @@ def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_persistsHostAndPortKey(
 
     nuclei_agent_no_url_scope.process(link_message)
 
-    assert (
-        any(
-            expected_key in str(key) or expected_key in str(value)
-            for key, value in agent_persist_mock.items()
-        )
-        is True
-    )
+    stored_keys = set(agent_persist_mock["agent_nuclei_asset"])
+    assert stored_keys == {expected_key}
 
 
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
@@ -2934,3 +2928,51 @@ def testAgentNuclei_whenUserinfoLinkThenPlainLinkOnSameHost_runsOneScan(
 
     assert calls_after_first > 0
     assert run_mock.call_count == calls_after_first
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[::1/a",
+        "https://[1.2.3.4]/",
+        "https://example.com:bad/a",
+        "https://user:pw@/a",
+    ],
+)
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
+def testAgentNuclei_whenLinkIsMalformed_skipsLinkAndKeepsHostKeyFree(
+    url: str,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test a malformed link is skipped without scanning or persisting a dedup key."""
+    run_mock = mocker.patch("subprocess.run", return_value=None)
+    link_message = message.Message.from_data(
+        "v3.asset.link", data={"url": url, "method": "GET"}
+    )
+
+    nuclei_agent_no_url_scope.process(link_message)
+
+    run_mock.assert_not_called()
+    assert len(agent_persist_mock) == 0
+
+
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
+def testAgentNuclei_whenBadPortLinkThenPlainLinkOnSameHost_scansPlainLink(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test a bad port link does not suppress the plain link on the same host."""
+    run_mock = mocker.patch("subprocess.run", return_value=None)
+    bad_port_message = message.Message.from_data(
+        "v3.asset.link", data={"url": "https://example.com:bad/a", "method": "GET"}
+    )
+    plain_message = message.Message.from_data(
+        "v3.asset.link", data={"url": "https://example.com/", "method": "GET"}
+    )
+
+    nuclei_agent_no_url_scope.process(bad_port_message)
+    nuclei_agent_no_url_scope.process(plain_message)
+
+    run_mock.assert_called()
