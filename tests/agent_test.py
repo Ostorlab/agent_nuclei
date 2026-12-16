@@ -2961,6 +2961,7 @@ def testAgentNuclei_whenLinkIsMalformed_skipsLinkAndKeepsHostKeyFree(
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
 def testAgentNuclei_whenBadPortLinkThenPlainLinkOnSameHost_scansPlainLink(
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_persist_mock: dict[str | bytes, str | bytes],
     mocker: plugin.MockerFixture,
 ) -> None:
     """Test a bad port link does not suppress the plain link on the same host."""
@@ -2975,4 +2976,7 @@ def testAgentNuclei_whenBadPortLinkThenPlainLinkOnSameHost_scansPlainLink(
     nuclei_agent_no_url_scope.process(bad_port_message)
     nuclei_agent_no_url_scope.process(plain_message)
 
-    run_mock.assert_called()
+    assert run_mock.call_count == 1
+    command = run_mock.call_args.args[0]
+    assert command[command.index("-u") + 1] == "https://example.com/"
+    assert set(agent_persist_mock["agent_nuclei_asset"]) == {"https_example.com_443"}
