@@ -2879,3 +2879,58 @@ def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_runsScanWithoutRaising(
     nuclei_agent_no_url_scope.process(link_message)
 
     run_mock.assert_called()
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_key"),
+    [
+        ("https://[::1]/a", "https_::1_443"),
+        ("https://user:pw@example.com/a", "https_example.com_443"),
+        ("https://example.com:bad/a", "https_example.com_443"),
+    ],
+)
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
+def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_persistsHostAndPortKey(
+    url: str,
+    expected_key: str,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_persist_mock: dict[str | bytes, str | bytes],
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test the persisted dedup key holds the bare host and the resolved port."""
+    mocker.patch("subprocess.run", return_value=None)
+    link_message = message.Message.from_data(
+        "v3.asset.link", data={"url": url, "method": "GET"}
+    )
+
+    nuclei_agent_no_url_scope.process(link_message)
+
+    assert (
+        any(
+            expected_key in str(key) or expected_key in str(value)
+            for key, value in agent_persist_mock.items()
+        )
+        is True
+    )
+
+
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
+def testAgentNuclei_whenUserinfoLinkThenPlainLinkOnSameHost_runsOneScan(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test a link with userinfo and a plain link on the same host share one scan."""
+    run_mock = mocker.patch("subprocess.run", return_value=None)
+    userinfo_message = message.Message.from_data(
+        "v3.asset.link", data={"url": "https://user:pw@example.com/a", "method": "GET"}
+    )
+    plain_message = message.Message.from_data(
+        "v3.asset.link", data={"url": "https://example.com/", "method": "GET"}
+    )
+
+    nuclei_agent_no_url_scope.process(userinfo_message)
+    calls_after_first = run_mock.call_count
+    nuclei_agent_no_url_scope.process(plain_message)
+
+    assert calls_after_first > 0
+    assert run_mock.call_count == calls_after_first
