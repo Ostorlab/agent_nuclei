@@ -1619,6 +1619,8 @@ class AgentNuclei(
             parsed_port = parsed_url.port
         except ValueError:
             return None
+        if parsed_port is not None and parsed_port <= 0:
+            return None
         if parsed_url.scheme not in SCHEME_TO_PORT:
             return None
         domain_name = parsed_url.hostname

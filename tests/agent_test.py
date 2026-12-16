@@ -2936,6 +2936,7 @@ def testAgentNuclei_whenUserinfoLinkThenPlainLinkOnSameHost_runsOneScan(
         "https://[::1/a",
         "https://[1.2.3.4]/",
         "https://example.com:bad/a",
+        "https://example.com:0/",
         "https://user:pw@/a",
     ],
 )
