@@ -2858,3 +2858,24 @@ def testRunCommand_whenSystemResolversExist_passesThemToNuclei(
     command = run_mock.call_args.args[0]
     resolvers_index = command.index("-r")
     assert command[resolvers_index + 1] == "/tmp/nuclei_resolvers.txt"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://[::1]/a", "https://user:pw@example.com/a", "https://example.com:bad/a"],
+)
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_empty.json")
+def testAgentNuclei_whenLinkHasUserinfoOrIpv6Host_runsScanWithoutRaising(
+    url: str,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Test a link with userinfo or an IPv6 host is processed instead of raising."""
+    run_mock = mocker.patch("subprocess.run", return_value=None)
+    link_message = message.Message.from_data(
+        "v3.asset.link", data={"url": url, "method": "GET"}
+    )
+
+    nuclei_agent_no_url_scope.process(link_message)
+
+    run_mock.assert_called()
