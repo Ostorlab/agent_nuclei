@@ -1549,16 +1549,12 @@ class AgentNuclei(
 
             return self.set_is_member("agent_nuclei_asset", unicity_check_key)
         elif message.data.get("host") is not None:
-            host = str(message.data.get("host"))
-            mask = message.data.get("mask")
             port = self._get_port(message)
-            if mask is not None:
-                addresses = ipaddress.ip_network(f"{host}/{mask}", strict=False)
-                return self.ip_network_exists(
-                    "agent_nuclei_asset", addresses, lambda ip: f"{ip}_{port}"
-                )
-            else:
-                return self.set_is_member("agent_nuclei_asset", f"{host}_{port}")
+            return self.ip_network_exists(
+                "agent_nuclei_asset",
+                self._get_host_network(message),
+                lambda ip: f"{ip}_{port}",
+            )
         else:
             logger.error("Unknown target %s", message)
             return True
@@ -1576,19 +1572,25 @@ class AgentNuclei(
 
             self.set_add("agent_nuclei_asset", unicity_check_key)
         elif message.data.get("host") is not None:
-            host = str(message.data.get("host"))
-            mask = message.data.get("mask")
             port = self._get_port(message)
-            if mask is not None:
-                addresses = ipaddress.ip_network(f"{host}/{mask}", strict=False)
-                self.add_ip_network(
-                    "agent_nuclei_asset", addresses, lambda host: f"{host}_{port}"
-                )
-            else:
-                self.set_add("agent_nuclei_asset", f"{host}_{port}")
+            self.add_ip_network(
+                "agent_nuclei_asset",
+                self._get_host_network(message),
+                lambda ip: f"{ip}_{port}",
+            )
         else:
             logger.error("Unknown target %s", message)
             return
+
+    def _get_host_network(
+        self, message: m.Message
+    ) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+        """Returns the network of the host, a single address when the message has no mask."""
+        host = str(message.data.get("host"))
+        mask = message.data.get("mask")
+        if mask is None:
+            return ipaddress.ip_network(host)
+        return ipaddress.ip_network(f"{host}/{mask}", strict=False)
 
     def _get_unique_check_key(self, message: m.Message) -> str | None:
         """Compute a unique key for a target"""
