@@ -1683,20 +1683,21 @@ class AgentNuclei(
     ) -> Target | None:
         """Compute schema and port from a URL"""
         url = message.data[field]
-        parsed_url = parse.urlparse(url)
+        try:
+            parsed_url = parse.urlparse(url)
+            parsed_port = parsed_url.port
+        except ValueError:
+            return None
+        if parsed_port is not None and parsed_port <= 0:
+            return None
         if parsed_url.scheme not in SCHEME_TO_PORT:
+            return None
+        domain_name = parsed_url.hostname
+        if domain_name is None:
             return None
         schema = parsed_url.scheme or self.args.get("schema")
         schema = cast(str, schema)
-        domain_name = parse.urlparse(url).netloc
-        port = 0
-        if len(parsed_url.netloc.split(":")) > 1:
-            domain_name = parsed_url.netloc.split(":")[0]
-            if (
-                len(parsed_url.netloc.split(":")) > 0
-                and parsed_url.netloc.split(":")[-1] != ""
-            ):
-                port = int(parsed_url.netloc.split(":")[-1])
+        port = parsed_port or 0
         args_port = self._get_port(message)
         port = port or SCHEME_TO_PORT.get(schema) or args_port
         target = Target(name=domain_name, schema=schema, port=port)
