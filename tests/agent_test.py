@@ -2381,6 +2381,55 @@ def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesSvg_shouldReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_json_fp.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesJsonData_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `http-missing-security-headers` template checks document-level headers
+    (cross-origin-embedder-policy, ...) on any response whatever its content type. A JSON data
+    response (application/json from a CDN) is never rendered as a document, so a missing
+    document-level header there is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_http_missing_security_headers_json_xcto.json",
+)
+def testAgentNuclei_whenHttpMissingSecurityHeadersMatchesJsonContentTypeOptions_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A missing X-Content-Type-Options header on a JSON response must still be reported:
+    nosniff is a resource-level control that applies to JSON data responses, so the JSON
+    suppression is restricted to the template's document-level matchers."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTP Missing Security Headers"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_graphql_field_suggestion_syntax_hint_fp.json",
 )
 def testAgentNuclei_whenGraphqlFieldSuggestionMatchesSyntaxHint_shouldNotReport(
