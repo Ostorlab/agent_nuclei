@@ -265,6 +265,23 @@ STRICT_TRANSPORT_SECURITY_MATCHER = "strict-transport-security"
 # SVG is excluded because a directly navigated image/svg+xml response is an active XML document.
 STATIC_MEDIA_CONTENT_TYPE_PREFIXES = ("image/", "video/", "audio/", "font/")
 
+# The upstream http-missing-security-headers template also reports document-level header absence
+# (content-security-policy, cross-origin-embedder-policy, ...) on JSON data responses, e.g. an
+# application/json OTA bundle served from a CDN. A JSON data response is never rendered as a
+# document, so document-level controls have no effect on it, while resource-level headers
+# (x-content-type-options, cross-origin-resource-policy) and the host-level
+# strict-transport-security matcher remain meaningful and keep their finding reported.
+JSON_CONTENT_TYPE = "application/json"
+DOCUMENT_LEVEL_SECURITY_HEADER_MATCHERS = {
+    "content-security-policy",
+    "permissions-policy",
+    "x-frame-options",
+    "x-permitted-cross-domain-policies",
+    "referrer-policy",
+    "cross-origin-embedder-policy",
+    "cross-origin-opener-policy",
+}
+
 # The upstream weak-hsts-detect template fires on any `Strict-Transport-Security` header whose
 # max-age is below one year (its matcher regex only accepts max-age < 31536000). Per RFC 6797
 # section 8.4 a user agent processes only the FIRST Strict-Transport-Security header field, so a
@@ -960,6 +977,44 @@ def _is_http_missing_security_headers_static_media_fp(
     return normalized_content_type.startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
 
 
+def _is_http_missing_security_headers_json_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a missing-security-header finding matched a JSON data response.
+
+    The upstream http-missing-security-headers template reports the absence of each security
+    header whatever the response Content-Type. A JSON data response (e.g. an application/json OTA
+    bundle served from a CDN) is never rendered as a document: the document-level controls the
+    template checks (cross-origin-embedder-policy, ...) have no effect on it, so their absence
+    there does not reflect the application's header posture and the finding is a false positive.
+    The suppression is scoped to JSON Content-Types and to the template's document-level matchers;
+    resource-level matchers (x-content-type-options, cross-origin-resource-policy) and the
+    host-level strict-transport-security matcher keep their findings reported. A non-JSON response
+    (e.g. text/html) keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an http-missing-security-headers false positive on a JSON data
+        response.
+    """
+    if nuclei_data_dict.get("template-id") != HTTP_MISSING_SECURITY_HEADERS_TEMPLATE_ID:
+        return False
+    if (
+        nuclei_data_dict.get("matcher-name")
+        not in DOCUMENT_LEVEL_SECURITY_HEADER_MATCHERS
+    ):
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    content_type = _extract_header_value(response, "content-type")
+    if content_type is None:
+        return False
+    return content_type.lower().split(";", 1)[0].strip() == JSON_CONTENT_TYPE
+
+
 def _extract_sts_header_values(response: str) -> list[str]:
     """Extract the Strict-Transport-Security header values of a raw HTTP response.
 
@@ -1324,6 +1379,12 @@ class AgentNuclei(
                 ):
                     logger.info(
                         "Skipping http-missing-security-headers false positive on static media response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_http_missing_security_headers_json_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping http-missing-security-headers false positive on JSON data response `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
