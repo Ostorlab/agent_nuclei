@@ -1028,6 +1028,52 @@ def testAgentNuclei_whenAddeventlistenerDetectMatchesGenericJs_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_apple_app_site_association_fp.json",
+)
+def testAgentNuclei_whenAppleAppSiteAssociationTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `apple-app-site-association` template reports any host that serves a valid
+    Apple App Site Association file, including third-party hosts reached during the scan. The
+    file is public by design and lists public app IDs and deep-link paths, so the finding is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_assetlinks_detect_fp.json",
+)
+def testAgentNuclei_whenAssetlinksDetectTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `assetlinks-detect` template reports any host that serves a valid Android
+    Digital Asset Links file, including third-party hosts reached during the scan. The file is
+    public by design and lists public package names and signing-certificate fingerprints, so the
+    finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_google_client_id_fp.json"
 )
 def testAgentNuclei_whenGoogleClientIdTemplateMatches_shouldNotReport(

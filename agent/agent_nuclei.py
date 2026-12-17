@@ -136,6 +136,12 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # call in a JS body. addEventListener is used by essentially all JavaScript, so the template fires
 # on benign third-party library code (e.g. Arkose Labs api.js) with no DOM sink, tainted source or
 # attacker-controlled message handler, i.e. no actual DOM-based XSS data flow.
+# apple-app-site-association and assetlinks-detect report the mere presence of a well-known public
+# association file (Apple AASA / Android Digital Asset Links) on any host the scan reaches,
+# including third-party hosts, with no ownership check. Both files are served publicly by design
+# and contain only public identifiers (app IDs, deep-link paths, package names, certificate
+# fingerprints), never a secret, so their presence is not a security finding about the scanned
+# asset.
 # CVE-2026-109618 (PHP2Shell) is a version-heuristic template: its `version-eol-branch` matcher
 # fires whenever the disclosed PHP version is end-of-life (major < 8 or 8.0/8.1), but the template
 # only reaches that matcher when no memory-exhaustion/OOM crash was observed (`!matchedPHPError`),
@@ -153,6 +159,8 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("google-client-id", None),
     ("unauthenticated-popup-upload", None),
     ("addeventlistener-detect", None),
+    ("apple-app-site-association", None),
+    ("assetlinks-detect", None),
     ("CVE-2026-111497", None),
     ("CVE-2026-109618", "version-eol-branch"),
     ("CVE-2022-44727", "lglaw-v1-sqli"),
