@@ -2910,6 +2910,141 @@ def testIsLangfusePanelHealthJsonFp_whenConservativeBranches_returnsExpected(
     assert agent_nuclei._is_langfuse_panel_health_json_fp(nuclei_data_dict) is expected
 
 
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_microsoft_iis_version_cloudflare_fp.json",
+)
+def testAgentNuclei_whenMicrosoftIisVersionMatchesCloudflareHeader_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `microsoft-iis-version` template matches the word `IIS` anywhere in the
+    response header block. A Cloudflare response carries `Server: cloudflare` and a `__cf_bm`
+    cookie value containing `pIISg`, which matches the word matcher although no IIS is present,
+    so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_microsoft_iis_version_real.json",
+)
+def testAgentNuclei_whenMicrosoftIisVersionMatchesIisServerHeader_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine IIS response carries an IIS marker in its `Server` header (e.g.
+    `Server: Microsoft-IIS/10.0`) and must still be reported: the suppression only covers a
+    present `Server` header that carries no IIS marker."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Microsoft IIS version detect"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 301 Moved Permanently\r\nServer: cloudflare\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Set-Cookie: __cf_bm=abc_pIISg_def\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Server: cloudflare\r\n"
+                "Set-Cookie: __cf_bm=abc_pIISg_def\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: Microsoft-IIS/10.0\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.MICROSOFT_IIS_VERSION_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: microsoft-iis/8.5\r\n\r\n",
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "missing-server-header",
+        "cloudflare-server-header",
+        "iis-server-header",
+        "lowercase-iis-server-header",
+    ],
+)
+def testIsMicrosoftIisVersionHeaderFalsePositive_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a response whose `Server` header is present and carries no
+    IIS marker; a genuine IIS header, a missing Server header or a malformed event must stay
+    reportable."""
+    assert (
+        agent_nuclei._is_microsoft_iis_version_header_false_positive(nuclei_data_dict)
+        is expected
+    )
+
+
 def testWriteSystemResolvers_whenResolvConfHasNameservers_writesIpv4OnesOnce(
     tmp_path: pathlib.Path,
 ) -> None:
