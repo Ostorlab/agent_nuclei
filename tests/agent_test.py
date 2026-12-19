@@ -1365,6 +1365,19 @@ def testPrepareTargets_whenMessageIsDomainName_shouldReturnDomainName(
     ]
 
 
+def testPrepareTargets_whenMessageIsIpv6WithPort_shouldBracketHost(
+    scan_message_ipv6_with_mask112: message.Message,
+    nuclei_agent: agent_nuclei.AgentNuclei,
+) -> None:
+    """IPv6 hosts are wrapped in brackets before the port is appended."""
+    scan_message_ipv6_with_mask112.data["mask"] = "128"
+    scan_message_ipv6_with_mask112.data["port"] = 443
+
+    targets = nuclei_agent.prepare_targets(scan_message_ipv6_with_mask112)
+
+    assert targets == ["[2001:db8:3333:4444:5555:6666:7777:8888]:443"]
+
+
 @pytest.mark.parametrize("is_mask_set", [True, False])
 def testNucleiAgent_whenAnIpReceivedWithDifferentPort_shouldScanBothPorts(
     scan_message_ipv4_with_port: message.Message,
@@ -3211,3 +3224,140 @@ def testAgentNuclei_whenBadPortLinkThenPlainLinkOnSameHost_scansPlainLink(
     command = run_mock.call_args.args[0]
     assert command[command.index("-u") + 1] == "https://example.com/"
     assert set(agent_persist_mock["agent_nuclei_asset"]) == {"https_example.com_443"}
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_ms_front_page_sharepoint_fp.json",
+)
+def testAgentNuclei_whenFrontPageMisconfigMatchesSharePoint_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A standard SharePoint `_vti_inf.html` response is a vendor-maintained platform page,
+    not an old-IIS FrontPage Server Extensions exposure, and the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_ms_front_page_iis.json",
+)
+def testAgentNuclei_whenFrontPageMisconfigMatchesOldIis_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A legacy IIS FrontPage Server Extensions response without the SharePoint platform
+    header is a genuine exposure and must still be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Microsoft FrontPage Configuration - Exposure"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\n"
+                "MicrosoftSharePointTeamServices: 16.0.0.28002\r\n\r\nFPVersion=1",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: Microsoft-IIS/5.0\r\n\r\n"
+                'FPVersion="5.0.2.2623"',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "MicrosoftSharePointTeamServices: 16.0.0.28002\r\n"
+                'FPVersion="16.00.0.000"',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "MicrosoftSharePointTeamServices: 16.0.0.28002\r\n\r\n"
+                '<!-- FrontPage Configuration Information\nFPVersion="16.00.0.000"\n-->',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FRONT_PAGE_MISCONFIG_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "microsoftsharepointteamservices: 16.0.0.28002\r\n\r\n"
+                'FPVersion="16.00.0.000"',
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "old-iis-no-sharepoint-header",
+        "sharepoint-header-in-body-only",
+        "sharepoint-platform-header",
+        "sharepoint-platform-header-case-insensitive",
+    ],
+)
+def testIsFrontPageMisconfigSharepointFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only an ms-front-page-misconfig event whose response headers
+    carry MicrosoftSharePointTeamServices; another template, a missing/non-string response,
+    a legacy IIS response or the header appearing only in the body must stay reportable."""
+    assert (
+        agent_nuclei._is_front_page_misconfig_sharepoint_fp(nuclei_data_dict)
+        is expected
+    )
