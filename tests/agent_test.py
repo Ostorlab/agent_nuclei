@@ -1365,6 +1365,19 @@ def testPrepareTargets_whenMessageIsDomainName_shouldReturnDomainName(
     ]
 
 
+def testPrepareTargets_whenMessageIsIpv6WithPort_shouldBracketHost(
+    scan_message_ipv6_with_mask112: message.Message,
+    nuclei_agent: agent_nuclei.AgentNuclei,
+) -> None:
+    """IPv6 hosts are wrapped in brackets before the port is appended."""
+    scan_message_ipv6_with_mask112.data["mask"] = "128"
+    scan_message_ipv6_with_mask112.data["port"] = 443
+
+    targets = nuclei_agent.prepare_targets(scan_message_ipv6_with_mask112)
+
+    assert targets == ["[2001:db8:3333:4444:5555:6666:7777:8888]:443"]
+
+
 @pytest.mark.parametrize("is_mask_set", [True, False])
 def testNucleiAgent_whenAnIpReceivedWithDifferentPort_shouldScanBothPorts(
     scan_message_ipv4_with_port: message.Message,

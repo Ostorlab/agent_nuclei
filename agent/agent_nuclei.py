@@ -1757,6 +1757,8 @@ class AgentNuclei(
                     )
                 ip_network = ipaddress.ip_network(f"{host}/{mask}", strict=False)
             port = self._get_port(message)
+            if ip_network.version == 6:
+                return [f"[{h}]:{port}" for h in ip_network.hosts()]
             return [f"{h}:{port}" for h in ip_network.hosts()]
 
         elif (domain_name := message.data.get("name")) is not None:
