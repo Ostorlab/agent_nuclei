@@ -348,6 +348,18 @@ GOOGLE_API_KEY_TEMPLATE_ID = "google-api-key"
 # health-check signature and preserves the genuine markers: a response with a `<title>langfuse`
 # body or an `x-langfuse-` header keeps its finding reported.
 LANGFUSE_PANEL_TEMPLATE_ID = "langfuse-panel"
+
+# The upstream ms-front-page-misconfig template reports Microsoft FrontPage Server Extensions
+# configuration files (`FPVersion=`, `vti_extenderversion:`, ...) as an exposed legacy FrontPage
+# misconfiguration on old IIS servers. SharePoint Server / SharePoint Online serve the standard
+# `_vti_inf.html` page with FrontPage Configuration Information by design and identify themselves
+# with a `MicrosoftSharePointTeamServices` response header, so that response is a normal,
+# vendor-maintained platform page rather than a legacy IIS exposure and the finding is a false
+# positive. The suppression is scoped to responses carrying the SharePoint platform header; a
+# genuine old-IIS FrontPage Server Extensions response without that header keeps its finding.
+FRONT_PAGE_MISCONFIG_TEMPLATE_ID = "ms-front-page-misconfig"
+SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -1152,6 +1164,35 @@ def _is_jboss_verb_bypass_vercel_challenge_fp(
     return _is_vercel_security_checkpoint(response)
 
 
+def _is_front_page_misconfig_sharepoint_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a FrontPage misconfiguration finding matched a SharePoint platform page.
+
+    The upstream ms-front-page-misconfig template reports FrontPage Server Extensions
+    configuration files (FPVersion=, vti_extenderversion:, ...) as an exposed legacy FrontPage
+    misconfiguration from old IIS servers. SharePoint Server / SharePoint Online serve the
+    standard `_vti_inf.html` page by design and identify themselves with a
+    `MicrosoftSharePointTeamServices` header, so such a response is a vendor-maintained platform
+    page rather than a legacy IIS exposure. The finding is suppressed only when the response
+    carries that SharePoint platform header; a genuine old-IIS FrontPage Server Extensions
+    response keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a FrontPage misconfiguration false positive on a SharePoint
+        response.
+    """
+    if nuclei_data_dict.get("template-id") != FRONT_PAGE_MISCONFIG_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _extract_header_value(response, SHAREPOINT_PLATFORM_HEADER) is not None
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1424,6 +1465,12 @@ class AgentNuclei(
                 if _is_langfuse_panel_health_json_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping langfuse-panel false positive on generic health-check JSON `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_front_page_misconfig_sharepoint_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping ms-front-page-misconfig false positive on SharePoint response `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
