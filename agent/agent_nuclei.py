@@ -348,6 +348,16 @@ GOOGLE_API_KEY_TEMPLATE_ID = "google-api-key"
 # health-check signature and preserves the genuine markers: a response with a `<title>langfuse`
 # body or an `x-langfuse-` header keeps its finding reported.
 LANGFUSE_PANEL_TEMPLATE_ID = "langfuse-panel"
+
+# The upstream microsoft-iis-version template runs a single word matcher `IIS` over the whole
+# response header block and extracts the `Server` header value. Because the matcher scans every
+# header value, any occurrence of `IIS` in an unrelated header (e.g. Cloudflare's `__cf_bm` cookie
+# value containing `pIISg`) makes the template claim a Microsoft IIS version detection while the
+# extracted `Server` header is `cloudflare`. A genuine detection has a `Server` header carrying an
+# IIS marker (e.g. `Server: Microsoft-IIS/10.0`); a response whose `Server` header is present and
+# carries no IIS marker does not support the claim and is suppressed. A missing `Server` header or
+# a missing/unparseable response keeps its finding reported.
+MICROSOFT_IIS_VERSION_TEMPLATE_ID = "microsoft-iis-version"
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -1152,6 +1162,37 @@ def _is_jboss_verb_bypass_vercel_challenge_fp(
     return _is_vercel_security_checkpoint(response)
 
 
+def _is_microsoft_iis_version_header_false_positive(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether an IIS version finding matched an `IIS` substring in a non-IIS response.
+
+    The upstream microsoft-iis-version template runs a single word matcher `IIS` over the whole
+    response header block and extracts the `Server` header value. Because the matcher scans every
+    header value, any occurrence of `IIS` in an unrelated header (e.g. a Cloudflare `__cf_bm`
+    cookie value containing `pIISg`) makes the template claim a Microsoft IIS version detection
+    while the extracted `Server` header is `cloudflare`. A genuine detection has a `Server` header
+    carrying an IIS marker (e.g. `Server: Microsoft-IIS/10.0`); a response whose `Server` header is
+    present and carries no IIS marker does not support the claim and is suppressed. A missing
+    `Server` header or a missing/unparseable response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a microsoft-iis-version false positive on a non-IIS Server header.
+    """
+    if nuclei_data_dict.get("template-id") != MICROSOFT_IIS_VERSION_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    server = _extract_header_value(response, "server")
+    if server is None:
+        return False
+    return "iis" not in server.lower()
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1424,6 +1465,15 @@ class AgentNuclei(
                 if _is_langfuse_panel_health_json_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping langfuse-panel false positive on generic health-check JSON `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_microsoft_iis_version_header_false_positive(nuclei_data_dict)
+                    is True
+                ):
+                    logger.info(
+                        "Skipping microsoft-iis-version false positive on non-IIS Server header `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
