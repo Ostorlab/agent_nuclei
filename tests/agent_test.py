@@ -3746,3 +3746,147 @@ def testIsRobotsTxtEndpointNoEndpointsFp_whenConservativeBranches_returnsExpecte
         agent_nuclei._is_robots_txt_endpoint_no_endpoints_fp(nuclei_data_dict)
         is expected
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cpanel_backup_exclude_ip_echo_fp.json",
+)
+def testAgentNuclei_whenCpanelBackupExcludeMatchesIpEcho_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `cpanel-backup-exclude-exposure` template reports any 200 text/plain body
+    longer than 10 bytes without HTML/JSON/XML markers. A catch-all host such as icanhazip.com
+    answers every path with a plain-text IP echo, which satisfies those conditions without
+    exposing any cpbackup-exclude.conf, so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cpanel_backup_exclude_config.json",
+)
+def testAgentNuclei_whenCpanelBackupExcludeMatchesConfig_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A genuine cpbackup-exclude.conf response is a plain-text list of filesystem paths and
+    must still be reported: the suppression only covers a response body that is a single IP
+    address."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "cPanel Backup Exclusion Configuration - Exposure"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                "31.220.87.184\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                "31.220.87.184\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                "/home/example/public_html/cache\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                "31.220.87.184\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"
+                "2001:db8::1\n",
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "missing-header-separator",
+        "empty-body",
+        "path-list-config",
+        "ipv4-echo",
+        "ipv6-echo",
+    ],
+)
+def testIsCpanelBackupExcludeIpEchoFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a cpanel-backup-exclude-exposure event whose response body
+    is a single IP address; another template, a missing/non-string response, a malformed
+    response, a path-list config or a different body must stay reportable."""
+    assert (
+        agent_nuclei._is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is expected
+    )
