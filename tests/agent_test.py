@@ -1074,6 +1074,29 @@ def testAgentNuclei_whenAssetlinksDetectTemplateMatches_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_fastly_debug_headers_fp.json",
+)
+def testAgentNuclei_whenFastlyDebugHeadersTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `fastly-debug-headers` template reports Fastly-Debug-* response headers that
+    Fastly returns only when the template itself sends `Fastly-Debug: 1`. Those headers are
+    documented opt-in debug metadata (cache path, TTL, content digest, cache node identity), not a
+    secret, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_google_client_id_fp.json"
 )
 def testAgentNuclei_whenGoogleClientIdTemplateMatches_shouldNotReport(

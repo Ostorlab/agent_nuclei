@@ -142,6 +142,10 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # and contain only public identifiers (app IDs, deep-link paths, package names, certificate
 # fingerprints), never a secret, so their presence is not a security finding about the scanned
 # asset.
+# fastly-debug-headers reports Fastly-Debug-* response headers that appear only because the
+# template itself sends `Fastly-Debug: 1`. Fastly documents those headers as opt-in debug metadata
+# (cache path, TTL, content digest, cache node identity); none is a secret and their presence only
+# shows that the request asked for debugging, so every matcher of the template is a false positive.
 # CVE-2026-109618 (PHP2Shell) is a version-heuristic template: its `version-eol-branch` matcher
 # fires whenever the disclosed PHP version is end-of-life (major < 8 or 8.0/8.1), but the template
 # only reaches that matcher when no memory-exhaustion/OOM crash was observed (`!matchedPHPError`),
@@ -161,6 +165,9 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("addeventlistener-detect", None),
     ("apple-app-site-association", None),
     ("assetlinks-detect", None),
+    ("fastly-debug-headers", "fastly-debug-path"),
+    ("fastly-debug-headers", "fastly-debug-ttl"),
+    ("fastly-debug-headers", "fastly-debug-digest"),
     ("CVE-2026-111497", None),
     ("CVE-2026-109618", "version-eol-branch"),
     ("CVE-2022-44727", "lglaw-v1-sqli"),
