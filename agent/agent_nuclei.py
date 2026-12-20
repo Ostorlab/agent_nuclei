@@ -370,6 +370,16 @@ MICROSOFT_IIS_VERSION_TEMPLATE_ID = "microsoft-iis-version"
 FRONT_PAGE_MISCONFIG_TEMPLATE_ID = "ms-front-page-misconfig"
 SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
 
+# The upstream cpanel-backup-exclude-exposure template reports any 200 response whose
+# Content-Type is text/plain, application/octet-stream or text/x-config, whose body is longer
+# than 10 bytes and which lacks HTML/JSON/XML/image markers as a publicly accessible
+# cpbackup-exclude.conf. A catch-all endpoint such as icanhazip.com answers every path with a
+# plain-text IP echo (its body is the caller's IP address), satisfying those conditions without
+# exposing any cPanel configuration file. The suppression is scoped to responses whose body is
+# a single IP address; a genuine configuration file (a list of filesystem paths) keeps its
+# finding reported.
+CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID = "cpanel-backup-exclude-exposure"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -1234,6 +1244,44 @@ def _is_front_page_misconfig_sharepoint_fp(
     return _extract_header_value(response, SHAREPOINT_PLATFORM_HEADER) is not None
 
 
+def _is_cpanel_backup_exclude_ip_echo_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a cPanel backup-exclusion finding matched a catch-all IP echo.
+
+    The upstream cpanel-backup-exclude-exposure template reports any 200 response with a
+    text/plain, application/octet-stream or text/x-config Content-Type and a body longer than
+    10 bytes without HTML/JSON/XML/image markers as a publicly accessible cpbackup-exclude.conf.
+    A catch-all endpoint such as icanhazip.com answers every path with a plain-text IP echo (its
+    body is the caller's IP address), satisfying those conditions even though no cPanel
+    configuration file is exposed. Such a finding is a false positive and is suppressed only when
+    the response body is a single IP address; a genuine configuration file (a list of filesystem
+    paths) keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a cPanel backup-exclusion false positive on an IP echo.
+    """
+    if nuclei_data_dict.get("template-id") != CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    _, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        return False
+    candidate = body.strip()
+    if candidate == "":
+        return False
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1521,6 +1569,12 @@ class AgentNuclei(
                 if _is_front_page_misconfig_sharepoint_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping ms-front-page-misconfig false positive on SharePoint response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
