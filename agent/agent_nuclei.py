@@ -372,8 +372,8 @@ SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
 
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
-# cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
-# not a weakness of the scanned application.
+# cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
+# A missing SameSite/Secure/HttpOnly attribute on them is not a weakness of the scanned application.
 INFRASTRUCTURE_COOKIE_NAMES = {
     "__cf_bm",
     "__cfduid",
@@ -387,6 +387,7 @@ INFRASTRUCTURE_COOKIE_NAMES = {
     "awsalbtg",
     "awselb",
     "awselbcors",
+    "serverid",
     "ak_bmsc",
     "bm_sz",
     "_abck",
@@ -474,6 +475,30 @@ def _is_infrastructure_cookie(set_cookie: str) -> bool:
     return name in INFRASTRUCTURE_COOKIE_NAMES
 
 
+def _extracted_cookie_values(nuclei_data_dict: dict[str, Any]) -> list[str]:
+    """Return the extracted cookie values reported by a flow/javascript template.
+
+    The flow/javascript versions of `cookies-without-secure` and
+    `cookies-without-httponly` report the cookie names in `extracted-results` and put the script
+    output in `response`, so the raw Set-Cookie headers are not part of the event.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        The non-empty string values of `extracted-results`.
+    """
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return []
+    values = []
+    for extracted_result in extracted_results:
+        if not isinstance(extracted_result, str) or extracted_result == "":
+            return []
+        values.append(extracted_result)
+    return values
+
+
 def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     """Tell whether a cookie-attribute finding only concerns infrastructure or
     expired cookies rather than application session cookies.
@@ -481,8 +506,10 @@ def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> boo
     The upstream cookie-attribute templates fire on any Set-Cookie lacking the attribute, so a
     response that only sets infrastructure cookies or expired cookie-deletion directives is
     reported as an application cookie gap. Such a finding is a false positive and is suppressed
-    only when every Set-Cookie of the response is a deletion directive or an infrastructure
-    cookie; any application cookie keeps the finding reported.
+    only when every reported cookie is a deletion directive or an infrastructure cookie; any
+    application cookie keeps the finding reported. Flow/javascript templates report cookie names
+    in `extracted-results` instead of the raw Set-Cookie headers, so those are inspected when the
+    response carries no Set-Cookie header.
 
     Args:
         nuclei_data_dict: A single parsed nuclei JSON event.
@@ -496,6 +523,8 @@ def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> boo
     if not isinstance(response, str) or response == "":
         return False
     set_cookies = _extract_set_cookie_values(response)
+    if len(set_cookies) == 0:
+        set_cookies = _extracted_cookie_values(nuclei_data_dict)
     if len(set_cookies) == 0:
         return False
     return all(
