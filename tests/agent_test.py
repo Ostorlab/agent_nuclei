@@ -1074,6 +1074,29 @@ def testAgentNuclei_whenAssetlinksDetectTemplateMatches_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_fastly_debug_headers_fp.json",
+)
+def testAgentNuclei_whenFastlyDebugHeadersTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `fastly-debug-headers` template reports Fastly-Debug-* response headers that
+    Fastly returns only when the template itself sends `Fastly-Debug: 1`. Those headers are
+    documented opt-in debug metadata (cache path, TTL, content digest, cache node identity), not a
+    secret, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_google_client_id_fp.json"
 )
 def testAgentNuclei_whenGoogleClientIdTemplateMatches_shouldNotReport(
@@ -1225,6 +1248,79 @@ def testAgentNuclei_whenCookieAttributeMatchesAppSessionCookie_shouldReport(
     nuclei_agent_no_url_scope.process(scan_message)
 
     mock_report_vulnerability.assert_called_once()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cookie_serverid_fp.json",
+)
+def testAgentNuclei_whenCookieAttributeMatchesServerIdRoutingCookie_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `cookies-without-secure` flow/javascript template flags the `SERVERID`
+    load-balancer persistence/routing cookie as an application cookie gap, so the finding is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cookie_js_app_cookie.json",
+)
+def testAgentNuclei_whenCookieAttributeMatchesJavaScriptAppCookie_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A flow/javascript cookie finding that reports an application session cookie must still be
+    reported: the suppression only covers infrastructure/routing cookies and deletion directives."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Cookies without Secure attribute"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+def testAgentNuclei_whenCookieAttributeMatchesMixedRoutingAndAppCookie_shouldReport(
+    tmp_path: pathlib.Path,
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response missing Secure on both a routing cookie and an application cookie must still be
+    reported: only responses whose cookies are all infrastructure/routing or deleted are
+    suppressed."""
+    event = json.loads(
+        pathlib.Path("tests/result_nuclei_cookie_serverid_fp.json").read_text()
+    )
+    event["extracted-results"] = ["SERVERID", "sessionid"]
+    event["response"] = "[SERVERID, sessionid]"
+    output_path = tmp_path / "nuclei.json"
+    output_path.write_text(json.dumps(event))
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output_path))
+    mocker.patch("subprocess.run", return_value=None)
+    report = mocker.patch("agent.agent_nuclei.AgentNuclei.report_vulnerability")
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    report.assert_called_once()
+    assert "Cookies without Secure attribute" in report.call_args.kwargs["entry"].title
 
 
 @mock.patch(
@@ -3360,6 +3456,176 @@ def testIsFrontPageMisconfigSharepointFp_whenConservativeBranches_returnsExpecte
     assert (
         agent_nuclei._is_front_page_misconfig_sharepoint_fp(nuclei_data_dict)
         is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_xss_deprecated_header_blocking_fp.json",
+)
+def testAgentNuclei_whenXssDeprecatedHeaderMatchesLegacyBlockingHeader_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The legacy blocking `X-XSS-Protection: 1; mode=block` value is ignored by modern
+    browsers and does not enable filtering-based XSS, so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_xss_deprecated_header_filtering.json",
+)
+def testAgentNuclei_whenXssDeprecatedHeaderMatchesFilteringHeader_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A filtering-mode `X-XSS-Protection: 1; mode=filter` response is not the legacy
+    blocking value and must still be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "XSS-Protection Header - Cross-Site Scripting"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-Protection: 1; mode=block\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "X-XSS-Protection: 1; mode=block",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n\r\nX-XSS-Protection: 1; mode=block",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-Protection: 0\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-Protection: 1\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-Protection: 1; mode=filter\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-Protection: 1; mode=block; report=x\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-Xss-Protection: 1; mode=block\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.XSS_DEPRECATED_HEADER_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nX-XSS-PROTECTION: 1 ; MODE=BLOCK\r\n\r\n",
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "blocking-header-in-body-only",
+        "missing-header",
+        "header-disabled",
+        "filtering-default",
+        "filtering-mode",
+        "blocking-with-extra-directive",
+        "missing-header-other-content-type",
+        "legacy-blocking-header",
+        "legacy-blocking-header-case-and-whitespace-insensitive",
+    ],
+)
+def testIsXssDeprecatedHeaderBlockingFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only an xss-deprecated-header event whose response carries the
+    legacy `1; mode=block` header value; another template, a missing/non-string response,
+    filtering/non-blocking values, extra directives or the header appearing only in the body
+    must stay reportable."""
+    assert (
+        agent_nuclei._is_xss_deprecated_header_blocking_fp(nuclei_data_dict) is expected
     )
 
 
