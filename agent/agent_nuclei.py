@@ -388,6 +388,14 @@ XSS_DEPRECATED_HEADER_TEMPLATE_ID = "xss-deprecated-header"
 X_XSS_PROTECTION_HEADER = "x-xss-protection"
 
 
+# The upstream robots-txt-endpoint template matches any 200 text/plain robots.txt containing
+# `User-agent:` and extracts endpoint paths from Allow/Disallow lines. An allow-all robots.txt
+# (`User-agent: *` followed by an empty `Disallow:`) matches the template without yielding any
+# endpoint, so the endpoint-prober finding discloses nothing. The finding is suppressed only when
+# the template matched and no endpoint was extracted; a robots.txt whose Allow/Disallow lines
+# yield at least one endpoint keeps its finding reported.
+ROBOTS_TXT_ENDPOINT_TEMPLATE_ID = "robots-txt-endpoint"
+
 # The upstream cpanel-backup-exclude-exposure template reports any 200 response whose
 # Content-Type is text/plain, application/octet-stream or text/x-config, whose body is longer
 # than 10 bytes and which lacks HTML/JSON/XML/image markers as a publicly accessible
@@ -1322,6 +1330,32 @@ def _is_xss_deprecated_header_blocking_fp(
     return directives == ["1", "mode=block"]
 
 
+def _is_robots_txt_endpoint_no_endpoints_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a robots-txt-endpoint finding extracted no endpoint.
+
+    The upstream robots-txt-endpoint template matches any 200 text/plain robots.txt
+    containing `User-agent:` and extracts endpoint paths from Allow/Disallow lines. An
+    allow-all robots.txt (`User-agent: *` followed by an empty `Disallow:`) matches the
+    template while yielding no endpoint, so the endpoint-prober finding discloses nothing.
+    The finding is suppressed only when the template matched and no endpoint was extracted;
+    a robots.txt whose Allow/Disallow lines yield at least one endpoint keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a robots-txt-endpoint false positive with no extracted endpoint.
+    """
+    if nuclei_data_dict.get("template-id") != ROBOTS_TXT_ENDPOINT_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if extracted_results is None:
+        return True
+    return isinstance(extracted_results, list) and len(extracted_results) == 0
+
+
 def _is_cpanel_backup_exclude_ip_echo_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
@@ -1650,15 +1684,21 @@ class AgentNuclei(
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
-                if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
+                if _is_robots_txt_endpoint_no_endpoints_fp(nuclei_data_dict) is True:
                     logger.info(
-                        "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
+                        "Skipping robots-txt-endpoint false positive with no extracted endpoint `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
                 if _is_xss_deprecated_header_blocking_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping xss-deprecated-header false positive on legacy blocking header `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue

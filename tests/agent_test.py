@@ -3631,6 +3631,125 @@ def testIsXssDeprecatedHeaderBlockingFp_whenConservativeBranches_returnsExpected
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_robots_txt_allow_all_fp.json",
+)
+def testAgentNuclei_whenRobotsTxtEndpointMatchesAllowAllRobotsTxt_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An allow-all robots.txt (`User-agent: *` followed by an empty `Disallow:`) matches the
+    upstream robots-txt-endpoint template without extracting any endpoint, so the finding must not
+    be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_robots_txt_endpoint.json",
+)
+def testAgentNuclei_whenRobotsTxtEndpointExtractsEndpoints_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A robots.txt whose Allow/Disallow lines yield endpoint paths must still be reported: the
+    suppression only covers a match with no extracted endpoint."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "robots.txt endpoint prober"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+                "extracted-results": None,
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+                "extracted-results": [],
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+                "extracted-results": "/admin",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+                "extracted-results": ["/admin"],
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.ROBOTS_TXT_ENDPOINT_TEMPLATE_ID,
+                "extracted-results": ["/admin", "/public"],
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-extracted-results",
+        "none-extracted-results",
+        "empty-extracted-results",
+        "non-list-extracted-results",
+        "single-extracted-endpoint",
+        "multiple-extracted-endpoints",
+    ],
+)
+def testIsRobotsTxtEndpointNoEndpointsFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a robots-txt-endpoint event that extracted no endpoint; a
+    different template, a non-list value or any extracted endpoint must stay reportable."""
+    assert (
+        agent_nuclei._is_robots_txt_endpoint_no_endpoints_fp(nuclei_data_dict)
+        is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_cpanel_backup_exclude_ip_echo_fp.json",
 )
 def testAgentNuclei_whenCpanelBackupExcludeMatchesIpEcho_shouldNotReport(
