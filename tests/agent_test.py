@@ -1229,6 +1229,79 @@ def testAgentNuclei_whenCookieAttributeMatchesAppSessionCookie_shouldReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cookie_serverid_fp.json",
+)
+def testAgentNuclei_whenCookieAttributeMatchesServerIdRoutingCookie_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `cookies-without-secure` flow/javascript template flags the `SERVERID`
+    load-balancer persistence/routing cookie as an application cookie gap, so the finding is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cookie_js_app_cookie.json",
+)
+def testAgentNuclei_whenCookieAttributeMatchesJavaScriptAppCookie_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A flow/javascript cookie finding that reports an application session cookie must still be
+    reported: the suppression only covers infrastructure/routing cookies and deletion directives."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Cookies without Secure attribute"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+def testAgentNuclei_whenCookieAttributeMatchesMixedRoutingAndAppCookie_shouldReport(
+    tmp_path: pathlib.Path,
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A response missing Secure on both a routing cookie and an application cookie must still be
+    reported: only responses whose cookies are all infrastructure/routing or deleted are
+    suppressed."""
+    event = json.loads(
+        pathlib.Path("tests/result_nuclei_cookie_serverid_fp.json").read_text()
+    )
+    event["extracted-results"] = ["SERVERID", "sessionid"]
+    event["response"] = "[SERVERID, sessionid]"
+    output_path = tmp_path / "nuclei.json"
+    output_path.write_text(json.dumps(event))
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output_path))
+    mocker.patch("subprocess.run", return_value=None)
+    report = mocker.patch("agent.agent_nuclei.AgentNuclei.report_vulnerability")
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    report.assert_called_once()
+    assert "Cookies without Secure attribute" in report.call_args.kwargs["entry"].title
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_self_signed_ssl_bare_ip_fp.json",
 )
 def testAgentNuclei_whenSelfSignedSslMatchesBareIpTarget_shouldNotReport(
