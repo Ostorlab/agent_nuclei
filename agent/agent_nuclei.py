@@ -370,6 +370,16 @@ MICROSOFT_IIS_VERSION_TEMPLATE_ID = "microsoft-iis-version"
 FRONT_PAGE_MISCONFIG_TEMPLATE_ID = "ms-front-page-misconfig"
 SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
 
+# The upstream xss-deprecated-header template fires on any `X-XSS-Protection` header value that
+# starts with `1` (its regex `(?i)x-xss-protection: 1+` with a negative `0` matcher), including
+# the legacy blocking form `1; mode=block`. Modern browsers ignore the deprecated header, and the
+# blocking form does not enable the filtering-based XSS the template describes; it is also
+# commonly injected by CDNs such as Cloudflare rather than by the application. A non-blocking
+# filtering value (e.g. `1` or `1; mode=filter`) keeps its finding reported, so the suppression is
+# scoped to the exact blocking header value.
+XSS_DEPRECATED_HEADER_TEMPLATE_ID = "xss-deprecated-header"
+X_XSS_PROTECTION_HEADER = "x-xss-protection"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
@@ -1263,6 +1273,37 @@ def _is_front_page_misconfig_sharepoint_fp(
     return _extract_header_value(response, SHAREPOINT_PLATFORM_HEADER) is not None
 
 
+def _is_xss_deprecated_header_blocking_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether an XSS-Protection finding matched the legacy blocking header value.
+
+    The upstream xss-deprecated-header template fires on any `X-XSS-Protection` header whose
+    value starts with `1`, including the legacy blocking form `1; mode=block`. Modern browsers
+    ignore the deprecated header, and the blocking form does not enable the filtering-based XSS
+    the template describes. The finding is suppressed only when the first `X-XSS-Protection`
+    header is exactly `1; mode=block` (case- and whitespace-insensitive); a filtering value
+    such as `1` or `1; mode=filter`, extra directives, a missing header or a missing/non-string
+    response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an xss-deprecated-header false positive on the blocking header.
+    """
+    if nuclei_data_dict.get("template-id") != XSS_DEPRECATED_HEADER_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    header_value = _extract_header_value(response, X_XSS_PROTECTION_HEADER)
+    if header_value is None:
+        return False
+    directives = ["".join(part.split()).lower() for part in header_value.split(";")]
+    return directives == ["1", "mode=block"]
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1550,6 +1591,12 @@ class AgentNuclei(
                 if _is_front_page_misconfig_sharepoint_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping ms-front-page-misconfig false positive on SharePoint response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_xss_deprecated_header_blocking_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping xss-deprecated-header false positive on legacy blocking header `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
