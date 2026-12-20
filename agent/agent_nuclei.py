@@ -370,6 +370,14 @@ MICROSOFT_IIS_VERSION_TEMPLATE_ID = "microsoft-iis-version"
 FRONT_PAGE_MISCONFIG_TEMPLATE_ID = "ms-front-page-misconfig"
 SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
 
+# The upstream robots-txt-endpoint template matches any 200 text/plain robots.txt containing
+# `User-agent:` and extracts endpoint paths from Allow/Disallow lines. An allow-all robots.txt
+# (`User-agent: *` followed by an empty `Disallow:`) matches the template without yielding any
+# endpoint, so the endpoint-prober finding discloses nothing. The finding is suppressed only when
+# the template matched and no endpoint was extracted; a robots.txt whose Allow/Disallow lines
+# yield at least one endpoint keeps its finding reported.
+ROBOTS_TXT_ENDPOINT_TEMPLATE_ID = "robots-txt-endpoint"
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
@@ -1234,6 +1242,32 @@ def _is_front_page_misconfig_sharepoint_fp(
     return _extract_header_value(response, SHAREPOINT_PLATFORM_HEADER) is not None
 
 
+def _is_robots_txt_endpoint_no_endpoints_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a robots-txt-endpoint finding extracted no endpoint.
+
+    The upstream robots-txt-endpoint template matches any 200 text/plain robots.txt
+    containing `User-agent:` and extracts endpoint paths from Allow/Disallow lines. An
+    allow-all robots.txt (`User-agent: *` followed by an empty `Disallow:`) matches the
+    template while yielding no endpoint, so the endpoint-prober finding discloses nothing.
+    The finding is suppressed only when the template matched and no endpoint was extracted;
+    a robots.txt whose Allow/Disallow lines yield at least one endpoint keeps its finding.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a robots-txt-endpoint false positive with no extracted endpoint.
+    """
+    if nuclei_data_dict.get("template-id") != ROBOTS_TXT_ENDPOINT_TEMPLATE_ID:
+        return False
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if extracted_results is None:
+        return True
+    return isinstance(extracted_results, list) and len(extracted_results) == 0
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1521,6 +1555,12 @@ class AgentNuclei(
                 if _is_front_page_misconfig_sharepoint_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping ms-front-page-misconfig false positive on SharePoint response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_robots_txt_endpoint_no_endpoints_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping robots-txt-endpoint false positive with no extracted endpoint `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
