@@ -1322,8 +1322,6 @@ def _is_xss_deprecated_header_blocking_fp(
     return directives == ["1", "mode=block"]
 
 
-
-
 def _is_cpanel_backup_exclude_ip_echo_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
