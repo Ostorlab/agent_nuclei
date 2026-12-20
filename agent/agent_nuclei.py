@@ -1320,8 +1320,6 @@ def _is_xss_deprecated_header_blocking_fp(
     return directives == ["1", "mode=block"]
 
 
-
-
 def _is_robots_txt_endpoint_no_endpoints_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
