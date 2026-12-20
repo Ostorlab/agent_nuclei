@@ -142,6 +142,10 @@ NUCLEI_TIMEOUT_SECONDS = NUCLEI_TIMEOUT_MINUTES * 60
 # and contain only public identifiers (app IDs, deep-link paths, package names, certificate
 # fingerprints), never a secret, so their presence is not a security finding about the scanned
 # asset.
+# fastly-debug-headers reports Fastly-Debug-* response headers that appear only because the
+# template itself sends `Fastly-Debug: 1`. Fastly documents those headers as opt-in debug metadata
+# (cache path, TTL, content digest, cache node identity); none is a secret and their presence only
+# shows that the request asked for debugging, so every matcher of the template is a false positive.
 # CVE-2026-109618 (PHP2Shell) is a version-heuristic template: its `version-eol-branch` matcher
 # fires whenever the disclosed PHP version is end-of-life (major < 8 or 8.0/8.1), but the template
 # only reaches that matcher when no memory-exhaustion/OOM crash was observed (`!matchedPHPError`),
@@ -161,6 +165,9 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("addeventlistener-detect", None),
     ("apple-app-site-association", None),
     ("assetlinks-detect", None),
+    ("fastly-debug-headers", "fastly-debug-path"),
+    ("fastly-debug-headers", "fastly-debug-ttl"),
+    ("fastly-debug-headers", "fastly-debug-digest"),
     ("CVE-2026-111497", None),
     ("CVE-2026-109618", "version-eol-branch"),
     ("CVE-2022-44727", "lglaw-v1-sqli"),
@@ -370,6 +377,17 @@ MICROSOFT_IIS_VERSION_TEMPLATE_ID = "microsoft-iis-version"
 FRONT_PAGE_MISCONFIG_TEMPLATE_ID = "ms-front-page-misconfig"
 SHAREPOINT_PLATFORM_HEADER = "microsoftsharepointteamservices"
 
+# The upstream xss-deprecated-header template fires on any `X-XSS-Protection` header value that
+# starts with `1` (its regex `(?i)x-xss-protection: 1+` with a negative `0` matcher), including
+# the legacy blocking form `1; mode=block`. Modern browsers ignore the deprecated header, and the
+# blocking form does not enable the filtering-based XSS the template describes; it is also
+# commonly injected by CDNs such as Cloudflare rather than by the application. A non-blocking
+# filtering value (e.g. `1` or `1; mode=filter`) keeps its finding reported, so the suppression is
+# scoped to the exact blocking header value.
+XSS_DEPRECATED_HEADER_TEMPLATE_ID = "xss-deprecated-header"
+X_XSS_PROTECTION_HEADER = "x-xss-protection"
+
+
 # The upstream cpanel-backup-exclude-exposure template reports any 200 response whose
 # Content-Type is text/plain, application/octet-stream or text/x-config, whose body is longer
 # than 10 bytes and which lacks HTML/JSON/XML/image markers as a publicly accessible
@@ -382,8 +400,8 @@ CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID = "cpanel-backup-exclude-exposure"
 
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
-# cookies and Akamai bot-manager cookies. A missing SameSite/Secure/HttpOnly attribute on them is
-# not a weakness of the scanned application.
+# cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
+# A missing SameSite/Secure/HttpOnly attribute on them is not a weakness of the scanned application.
 INFRASTRUCTURE_COOKIE_NAMES = {
     "__cf_bm",
     "__cfduid",
@@ -397,6 +415,7 @@ INFRASTRUCTURE_COOKIE_NAMES = {
     "awsalbtg",
     "awselb",
     "awselbcors",
+    "serverid",
     "ak_bmsc",
     "bm_sz",
     "_abck",
@@ -484,6 +503,30 @@ def _is_infrastructure_cookie(set_cookie: str) -> bool:
     return name in INFRASTRUCTURE_COOKIE_NAMES
 
 
+def _extracted_cookie_values(nuclei_data_dict: dict[str, Any]) -> list[str]:
+    """Return the extracted cookie values reported by a flow/javascript template.
+
+    The flow/javascript versions of `cookies-without-secure` and
+    `cookies-without-httponly` report the cookie names in `extracted-results` and put the script
+    output in `response`, so the raw Set-Cookie headers are not part of the event.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        The non-empty string values of `extracted-results`.
+    """
+    extracted_results = nuclei_data_dict.get("extracted-results")
+    if not isinstance(extracted_results, list) or len(extracted_results) == 0:
+        return []
+    values = []
+    for extracted_result in extracted_results:
+        if not isinstance(extracted_result, str) or extracted_result == "":
+            return []
+        values.append(extracted_result)
+    return values
+
+
 def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
     """Tell whether a cookie-attribute finding only concerns infrastructure or
     expired cookies rather than application session cookies.
@@ -491,8 +534,10 @@ def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> boo
     The upstream cookie-attribute templates fire on any Set-Cookie lacking the attribute, so a
     response that only sets infrastructure cookies or expired cookie-deletion directives is
     reported as an application cookie gap. Such a finding is a false positive and is suppressed
-    only when every Set-Cookie of the response is a deletion directive or an infrastructure
-    cookie; any application cookie keeps the finding reported.
+    only when every reported cookie is a deletion directive or an infrastructure cookie; any
+    application cookie keeps the finding reported. Flow/javascript templates report cookie names
+    in `extracted-results` instead of the raw Set-Cookie headers, so those are inspected when the
+    response carries no Set-Cookie header.
 
     Args:
         nuclei_data_dict: A single parsed nuclei JSON event.
@@ -506,6 +551,8 @@ def _is_cookie_attribute_false_positive(nuclei_data_dict: dict[str, Any]) -> boo
     if not isinstance(response, str) or response == "":
         return False
     set_cookies = _extract_set_cookie_values(response)
+    if len(set_cookies) == 0:
+        set_cookies = _extracted_cookie_values(nuclei_data_dict)
     if len(set_cookies) == 0:
         return False
     return all(
@@ -1244,6 +1291,39 @@ def _is_front_page_misconfig_sharepoint_fp(
     return _extract_header_value(response, SHAREPOINT_PLATFORM_HEADER) is not None
 
 
+def _is_xss_deprecated_header_blocking_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether an XSS-Protection finding matched the legacy blocking header value.
+
+    The upstream xss-deprecated-header template fires on any `X-XSS-Protection` header whose
+    value starts with `1`, including the legacy blocking form `1; mode=block`. Modern browsers
+    ignore the deprecated header, and the blocking form does not enable the filtering-based XSS
+    the template describes. The finding is suppressed only when the first `X-XSS-Protection`
+    header is exactly `1; mode=block` (case- and whitespace-insensitive); a filtering value
+    such as `1` or `1; mode=filter`, extra directives, a missing header or a missing/non-string
+    response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is an xss-deprecated-header false positive on the blocking header.
+    """
+    if nuclei_data_dict.get("template-id") != XSS_DEPRECATED_HEADER_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    header_value = _extract_header_value(response, X_XSS_PROTECTION_HEADER)
+    if header_value is None:
+        return False
+    directives = ["".join(part.split()).lower() for part in header_value.split(";")]
+    return directives == ["1", "mode=block"]
+
+
+
+
 def _is_cpanel_backup_exclude_ip_echo_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
@@ -1575,6 +1655,12 @@ class AgentNuclei(
                 if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_xss_deprecated_header_blocking_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping xss-deprecated-header false positive on legacy blocking header `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
