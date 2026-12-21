@@ -1996,16 +1996,126 @@ def testAgentNuclei_whenCspScriptSrcWildcardMatchesOnlySubdomainWildcard_shouldN
     mock_report_vulnerability.assert_not_called()
 
 
-@mock.patch(
-    "agent.agent_nuclei.OUTPUT_PATH",
-    "./tests/result_nuclei_csp_script_src_any_origin.json",
+@pytest.mark.parametrize(
+    "script_policy",
+    [
+        "script-src 'self' *.arkoselabs.com",
+        "script-src 'self' https://*.google-analytics.com",
+        "script-src 'self' 127.0.0.1:*",
+        "script-src 'self' 'nonce-*'",
+        "script-src 'self' http://[::1]:8080/*",
+        "script-src 'self' *.arkoselabs.com data: blob:",
+    ],
 )
-def testAgentNuclei_whenCspScriptSrcWildcardAllowsAnyOrigin_shouldReport(
+def testAgentNuclei_whenCspScriptSrcWildcardAllowsOnlyScopedSources_shouldNotReport(
+    script_policy: str,
+    tmp_path: pathlib.Path,
     scan_message: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
     mocker: plugin.MockerFixture,
 ) -> None:
-    """Keep genuine any-origin wildcard findings in the `script-src` directive."""
+    """Suppress scoped sources in script-src while preserving the template's wildcard case."""
+    fixture = pathlib.Path("tests/result_nuclei_csp_script_src_subdomain_fp.json")
+    result = fixture.read_text().replace(
+        "script-src 'self' *.arkoselabs.com *.funcaptcha.com", script_policy
+    )
+    output = tmp_path / "nuclei.json"
+    output.write_text(result)
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output))
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "script_policy",
+    [
+        "script-src 'self' *",
+        "script-src https://*",
+        "script-src http://*",
+        "script-src wss://*",
+        "script-src https://*:*",
+        "script-src *:*",
+        "script-src *:443",
+        "script-src 'self' *.example.com *",
+        "script-src 'self'; script-src-elem https://*",
+    ],
+)
+def testAgentNuclei_whenCspScriptSrcWildcardAllowsAnyOrigin_shouldReport(
+    script_policy: str,
+    tmp_path: pathlib.Path,
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Keep every any-origin wildcard form in script-src and its subdirectives reported."""
+    fixture = pathlib.Path("tests/result_nuclei_csp_script_src_any_origin.json")
+    result = fixture.read_text().replace("script-src 'self' *", script_policy)
+    output = tmp_path / "nuclei.json"
+    output.write_text(result)
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output))
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "response_value",
+    [
+        "",
+        None,
+        123,
+        "HTTP/1.1 200 OK\r\nContent-Security-Policy: connect-src *.example.com\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Security-Policy-Report-Only: script-src 'self' *.arkoselabs.com\r\n\r\n",
+    ],
+)
+def testAgentNuclei_whenCspScriptSrcWildcardResponseIsUnclassifiable_shouldReport(
+    response_value: object,
+    tmp_path: pathlib.Path,
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Keep conservative reporting for empty, non-string or unmatched responses."""
+    fixture = pathlib.Path("tests/result_nuclei_csp_script_src_subdomain_fp.json")
+    result = json.loads(fixture.read_text())
+    result["response"] = response_value
+    output = tmp_path / "nuclei.json"
+    output.write_text(json.dumps(result))
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output))
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+
+
+def testAgentNuclei_whenCspScriptSrcWildcardResponseMissing_shouldReport(
+    tmp_path: pathlib.Path,
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Keep conservative reporting when the event carries no response field."""
+    fixture = pathlib.Path("tests/result_nuclei_csp_script_src_subdomain_fp.json")
+    result = json.loads(fixture.read_text())
+    result.pop("response")
+    output = tmp_path / "nuclei.json"
+    output.write_text(json.dumps(result))
+    mocker.patch("agent.agent_nuclei.OUTPUT_PATH", str(output))
     mocker.patch("subprocess.run", return_value=None)
     mock_report_vulnerability = mocker.patch(
         "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None

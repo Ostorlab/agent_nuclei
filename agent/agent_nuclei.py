@@ -608,7 +608,12 @@ def _csp_source_host(source: str) -> str:
         The lowercased host, with any scheme, path and port stripped.
     """
     _, _, authority = source.strip().lower().rpartition("://")
-    return authority.partition("/")[0].partition(":")[0]
+    host = authority.partition("/")[0]
+    if host.startswith("["):
+        closing_bracket = host.find("]")
+        if closing_bracket != -1:
+            return host[: closing_bracket + 1]
+    return host.partition(":")[0]
 
 
 def _csp_directive_source_is_unsafe(source: str) -> bool:
