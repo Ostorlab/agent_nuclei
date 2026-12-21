@@ -1974,6 +1974,48 @@ def testAgentNuclei_whenWeakCspFlagsOnlySubdomainWildcardInDefaultSrc_shouldNotR
     mock_report_vulnerability.assert_not_called()
 
 
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_csp_script_src_subdomain_fp.json",
+)
+def testAgentNuclei_whenCspScriptSrcWildcardMatchesOnlySubdomainWildcard_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `csp-script-src-wildcard` template's regex matches any `*` in the
+    `script-src` directive, including subdomain-scoped wildcards (`*.arkoselabs.com`) that
+    do not let scripts load from any origin, so the finding is a false positive."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_csp_script_src_any_origin.json",
+)
+def testAgentNuclei_whenCspScriptSrcWildcardAllowsAnyOrigin_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """Keep genuine any-origin wildcard findings in the `script-src` directive."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "script_policy",
     [

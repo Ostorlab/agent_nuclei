@@ -213,6 +213,12 @@ S3_DETECT_TEMPLATE_ID = "s3-detect"
 WEAK_CSP_DETECT_TEMPLATE_ID = "weak-csp-detect"
 WEAK_CSP_UNSAFE_MATCHERS = {"unsafe-script-src", "unsafe-default-src"}
 
+# The upstream csp-script-src-wildcard template's regex matches any `*` inside the `script-src`
+# directive, including subdomain-scoped wildcards (`*.arkoselabs.com`) and port wildcards
+# (`127.0.0.1:*`) that do not let scripts load from any origin. A finding whose script-src
+# directive has no any-origin host wildcard is a false positive and is suppressed.
+CSP_SCRIPT_SRC_WILDCARD_TEMPLATE_ID = "csp-script-src-wildcard"
+
 # The upstream missing-sri template reports any HTML response that loads an external script or
 # stylesheet without a Subresource Integrity (SRI) attribute. When a scanned host sits behind AWS
 # WAF, the WAF answers the probe with its own CAPTCHA/challenge interstitial instead of the
@@ -592,6 +598,19 @@ def _extract_csp_sources(response: str, directive_name: str) -> list[str]:
     return sources
 
 
+def _csp_source_host(source: str) -> str:
+    """Extract the host part of one CSP source.
+
+    Args:
+        source: One whitespace-separated CSP source.
+
+    Returns:
+        The lowercased host, with any scheme, path and port stripped.
+    """
+    _, _, authority = source.strip().lower().rpartition("://")
+    return authority.partition("/")[0].partition(":")[0]
+
+
 def _csp_directive_source_is_unsafe(source: str) -> bool:
     """Tell whether one CSP source is genuinely unsafe under the weak-csp-detect matchers.
 
@@ -606,9 +625,34 @@ def _csp_directive_source_is_unsafe(source: str) -> bool:
         True when the source is genuinely unsafe, False otherwise.
     """
     source = source.strip().lower()
-    _, _, authority = source.rpartition("://")
-    host = authority.partition("/")[0].partition(":")[0]
-    return host == "*" or source.startswith(("'unsafe-", "data:", "blob:"))
+    return _csp_source_host(source) == "*" or source.startswith(
+        ("'unsafe-", "data:", "blob:")
+    )
+
+
+def _is_csp_script_src_subdomain_wildcard_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a csp-script-src-wildcard finding only flags scoped wildcards.
+
+    The template reports any `*` inside the `script-src` directive, including subdomain-scoped
+    wildcards (`*.arkoselabs.com`) and port wildcards (`127.0.0.1:*`), which do not allow
+    scripts from any origin. A directive with no any-origin host wildcard is a false positive;
+    a bare `*` or `https://*` source keeps the finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a known csp-script-src-wildcard false positive.
+    """
+    if nuclei_data_dict.get("template-id") != CSP_SCRIPT_SRC_WILDCARD_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    sources = _extract_csp_sources(response, "script-src")
+    if len(sources) == 0:
+        return False
+    return not any(_csp_source_host(source) == "*" for source in sources)
 
 
 def _is_weak_csp_subdomain_wildcard_fp(nuclei_data_dict: dict[str, Any]) -> bool:
@@ -1565,6 +1609,12 @@ class AgentNuclei(
                 if _is_cookie_attribute_false_positive(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping cookie attribute false positive template `%s`.",
+                        nuclei_data_dict.get("template-id"),
+                    )
+                    continue
+                if _is_csp_script_src_subdomain_wildcard_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping csp-script-src-wildcard subdomain wildcard false positive template `%s`.",
                         nuclei_data_dict.get("template-id"),
                     )
                     continue
