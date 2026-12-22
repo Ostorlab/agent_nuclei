@@ -1097,6 +1097,197 @@ def testAgentNuclei_whenFastlyDebugHeadersTemplateMatches_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_aws_detect_fp.json"
+)
+def testAgentNuclei_whenAwsDetectTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `aws-detect` template only fingerprints AWS usage from AWS response headers
+    (here CloudFront headers on a 400 response). That is infrastructure recon, not a CWE-200
+    information exposure, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_ptr_fingerprint_fp.json",
+)
+def testAgentNuclei_whenPtrFingerprintTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `ptr-fingerprint` template reports any reverse-DNS PTR record (here a shared
+    CloudFront hostname). A PTR record is passive DNS discovery, not a vulnerability, so the
+    finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ssl_issuer_fp.json"
+)
+def testAgentNuclei_whenSslIssuerTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `ssl-issuer` template only extracts the TLS certificate issuer organisation
+    (here Let's Encrypt). That is passive certificate observation, not a vulnerability, so the
+    finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_aaaa_fingerprint_fp.json",
+)
+def testAgentNuclei_whenAaaaFingerprintTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `aaaa-fingerprint` template reports any IPv6 AAAA DNS record. The presence of
+    an AAAA record is a benign DNS observation, not a vulnerability, so the finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_dns_saas_service_detection_fp.json",
+)
+def testAgentNuclei_whenDnsSaasServiceDetectionTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `dns-saas-service-detection` template reports any CNAME pointing to a SaaS or
+    CDN provider. A CNAME record is informational DNS discovery, not a vulnerability, so the
+    finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_ssh_server_enumeration_fp.json",
+)
+def testAgentNuclei_whenSshServerEnumerationTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `ssh-server-enumeration` template only extracts the SSH server version banner.
+    Banner discovery is passive reconnaissance, not a vulnerability, so the finding is a false
+    positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ssl_dns_names_fp.json"
+)
+def testAgentNuclei_whenSslDnsNamesTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `ssl-dns-names` template only extracts the TLS certificate Subject Alternative
+    Names. That is passive certificate observation, not a vulnerability, so the finding is a
+    false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        ({"template-id": "aws-detect", "matcher-name": "aws-cloudfront"}, True),
+        ({"template-id": "aws-detect", "matcher-name": "aws-service"}, True),
+        ({"template-id": "dns-saas-service-detection", "matcher-name": "wix"}, True),
+        ({"template-id": "ptr-fingerprint"}, True),
+        ({"template-id": "ssl-issuer", "extracted-results": ["Let's Encrypt"]}, True),
+        ({"template-id": "aaaa-fingerprint"}, True),
+        ({"template-id": "ssh-server-enumeration"}, True),
+        ({"template-id": "ssl-dns-names"}, True),
+        ({"template-id": "some-other-template"}, False),
+        ({"template-id": "aws-detect", "matcher-name": "some-other-matcher"}, True),
+        ({"template-id": "dns-waf-detect", "matcher-name": "cloudflare"}, True),
+        ({"template-id": "dns-waf-detect", "matcher-name": "other"}, False),
+    ],
+    ids=[
+        "aws-detect-cloudfront",
+        "aws-detect-service",
+        "dns-saas-named-matcher",
+        "ptr-fingerprint-unnamed",
+        "ssl-issuer",
+        "aaaa-fingerprint",
+        "ssh-server-enumeration",
+        "ssl-dns-names",
+        "unrelated-template",
+        "whole-template-any-matcher",
+        "existing-pair-match",
+        "existing-pair-other-matcher",
+    ],
+)
+def testIsKnownFalsePositive_whenReconTemplatesOrPairsMatch_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """Whole-template discovery/fingerprint suppressions cover every matcher of their template,
+    existing (template-id, matcher-name) pairs still match only their own matcher, and an
+    unrelated template remains reportable."""
+    assert agent_nuclei._is_known_false_positive(nuclei_data_dict) is expected
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_google_client_id_fp.json"
 )
 def testAgentNuclei_whenGoogleClientIdTemplateMatches_shouldNotReport(
