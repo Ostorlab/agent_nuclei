@@ -176,6 +176,28 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
     ("waf-detect", "apachegeneric"),
 }
 
+# Upstream nuclei discovery/fingerprint templates whose matches are passive reconnaissance and
+# never demonstrate a vulnerability. Their info-severity output only states the presence of
+# infrastructure or public metadata, so every matcher of these templates is a false positive and
+# the whole template-id is suppressed regardless of its (named or unnamed) matcher:
+# - ptr-fingerprint: reports any reverse-DNS PTR record.
+# - aws-detect: fingerprints AWS usage from AWS response headers (CloudFront, ALB, API Gateway,
+#   ...); the CWE-200 label misrepresents infrastructure detection as information exposure.
+# - ssl-issuer: extracts the TLS certificate issuer organisation.
+# - aaaa-fingerprint: reports any IPv6 AAAA DNS record.
+# - dns-saas-service-detection: reports any CNAME pointing to a SaaS/CDN provider.
+# - ssh-server-enumeration: extracts the SSH server version banner.
+# - ssl-dns-names: extracts the TLS certificate Subject Alternative Names.
+KNOWN_FP_TEMPLATE_IDS: set[str] = {
+    "ptr-fingerprint",
+    "aws-detect",
+    "ssl-issuer",
+    "aaaa-fingerprint",
+    "dns-saas-service-detection",
+    "ssh-server-enumeration",
+    "ssl-dns-names",
+}
+
 # The upstream self-signed-ssl template reports a certificate as self-signed whenever the
 # `self_signed` handshake flag is true. On a bare-IP TLS handshake there is no hostname to use as
 # SNI, so a server presents its default fallback certificate; large CDN/frontend IPs (Google's
@@ -443,11 +465,15 @@ def _is_known_false_positive(nuclei_data_dict: dict[str, Any]) -> bool:
         nuclei_data_dict: A single parsed nuclei JSON event.
 
     Returns:
-        True when the (template-id, matcher-name) pair is a known false positive.
+        True when the template-id is suppressed as a whole or the
+        (template-id, matcher-name) pair is a known false positive.
     """
     template_id = nuclei_data_dict.get("template-id")
     matcher_name = nuclei_data_dict.get("matcher-name")
-    return (template_id, matcher_name) in KNOWN_FP_MATCHERS
+    return (
+        template_id in KNOWN_FP_TEMPLATE_IDS
+        or (template_id, matcher_name) in KNOWN_FP_MATCHERS
+    )
 
 
 def _extract_set_cookie_values(response: str) -> list[str]:
