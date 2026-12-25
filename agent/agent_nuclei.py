@@ -188,6 +188,7 @@ KNOWN_FP_MATCHERS: set[tuple[str, str | None]] = {
 # - dns-saas-service-detection: reports any CNAME pointing to a SaaS/CDN provider.
 # - ssh-server-enumeration: extracts the SSH server version banner.
 # - ssl-dns-names: extracts the TLS certificate Subject Alternative Names.
+# - txt-fingerprint: reports any DNS TXT record and its values.
 KNOWN_FP_TEMPLATE_IDS: set[str] = {
     "ptr-fingerprint",
     "aws-detect",
@@ -196,6 +197,7 @@ KNOWN_FP_TEMPLATE_IDS: set[str] = {
     "dns-saas-service-detection",
     "ssh-server-enumeration",
     "ssl-dns-names",
+    "txt-fingerprint",
 }
 
 # The upstream self-signed-ssl template reports a certificate as self-signed whenever the
