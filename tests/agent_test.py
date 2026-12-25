@@ -1184,6 +1184,28 @@ def testAgentNuclei_whenAaaaFingerprintTemplateMatches_shouldNotReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_txt_fingerprint_fp.json",
+)
+def testAgentNuclei_whenTxtFingerprintTemplateMatches_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `txt-fingerprint` template reports any DNS TXT record and its values. A TXT
+    record observed on a public third-party host is passive DNS discovery, not a vulnerability of
+    the scanned application, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_dns_saas_service_detection_fp.json",
 )
 def testAgentNuclei_whenDnsSaasServiceDetectionTemplateMatches_shouldNotReport(
@@ -1258,6 +1280,7 @@ def testAgentNuclei_whenSslDnsNamesTemplateMatches_shouldNotReport(
         ({"template-id": "aaaa-fingerprint"}, True),
         ({"template-id": "ssh-server-enumeration"}, True),
         ({"template-id": "ssl-dns-names"}, True),
+        ({"template-id": "txt-fingerprint"}, True),
         ({"template-id": "some-other-template"}, False),
         ({"template-id": "aws-detect", "matcher-name": "some-other-matcher"}, True),
         ({"template-id": "dns-waf-detect", "matcher-name": "cloudflare"}, True),
@@ -1272,6 +1295,7 @@ def testAgentNuclei_whenSslDnsNamesTemplateMatches_shouldNotReport(
         "aaaa-fingerprint",
         "ssh-server-enumeration",
         "ssl-dns-names",
+        "txt-fingerprint",
         "unrelated-template",
         "whole-template-any-matcher",
         "existing-pair-match",
