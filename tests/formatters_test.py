@@ -86,3 +86,29 @@ def testMinifyDict_whenNestedDictsAndList_shouldMinifyStringValues(
             "key5": 42,
         },
     }
+
+
+def testReportEvidence_whenPrivateHeaders_redactsCopiesBeforeTruncation() -> None:
+    raw = {
+        "request": "GET / HTTP/1.1\r\nCookie: sid=hidden\r\nAuthorization: Bearer hidden\r\n\r\n",
+        "response": "HTTP/1.1 200 OK\r\nSet-Cookie: sid=hidden\r\n folded-hidden\r\nsEt-CoOkIe: second=hidden\r\nContent-Type: text/plain\r\n\r\nbody",
+        "curl-command": "curl -H 'Cookie: sid=hidden' https://example.org/",
+        "extracted-results": ["Set-Cookie: sid=hidden", "visible"],
+        "metadata": {"Cookie": "hidden"},
+    }
+    safe = formatters.report_evidence(raw)
+    assert "hidden" not in str(safe)
+    assert safe["response"].lower().count("set-cookie: [redacted]") == 2
+    assert "Content-Type: text/plain\r\n\r\nbody" in safe["response"]
+    assert "curl-command" not in safe
+    assert safe["extracted-results"][1] == "visible"
+    assert "sid=hidden" in raw["response"]
+    assert raw["metadata"] == {"Cookie": "hidden"}
+
+
+def testReportEvidence_whenOrdinaryHeaders_preservesEvidence() -> None:
+    raw = {
+        "response": "HTTP/1.1 200 OK\nServer: example\n\nbody",
+        "curl-command": "curl https://example.org/",
+    }
+    assert formatters.report_evidence(raw) == raw
