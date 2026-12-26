@@ -35,7 +35,7 @@ def testAgentNuclei_whenBinaryAvailable_RunScan(
         == "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
     )
     assert (
-        """Matched : `ats` at"""
+        """**Matcher**: `ats`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -688,7 +688,7 @@ def testAgentNuclei_whenNucleiReportsCriticalFinding_emitsCriticalVulnerability(
         == "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
     )
     assert (
-        """Matched : `ats` at"""
+        """**Matcher**: `ats`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -718,7 +718,11 @@ def testAgentNuclei_whenNucleiProcessLink_emitsTechnicalDetailWithLink(
 
     mock_report_vulnerability.assert_called_once()
     assert (
-        """Matched : `tls-1.1` at `api.mixpanel.com:443`"""
+        "`api.mixpanel.com:443`"
+        in mock_report_vulnerability.call_args.kwargs["technical_detail"]
+    )
+    assert (
+        """**Matcher**: `tls-1.1`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -4257,3 +4261,51 @@ def testIsCpanelBackupExcludeIpEchoFp_whenConservativeBranches_returnsExpected(
     assert (
         agent_nuclei._is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is expected
     )
+
+
+def testFindingSummary_whenUnnamedMatch_showsContextWithoutUrlSecrets() -> None:
+    summary = agent_nuclei._finding_summary(
+        {
+            "template-id": "test-page",
+            "type": "http",
+            "matched-at": "https://user:pass@example.org/path?key=hidden",
+            "response": "HTTP/1.1 200 OK\r\n",
+        }
+    )
+    assert "`test-page`" in summary and "`example.org`" in summary
+    assert "HTTP status**: 200" in summary and "No named matcher" in summary
+    assert "pass" not in summary and "hidden" not in summary
+
+
+def testFindingSummary_whenExtractedValues_retainsEvidence() -> None:
+    summary = agent_nuclei._finding_summary(
+        {"info": {"name": "Version"}, "extracted-results": ["tls12"]}
+    )
+    assert "Version" in summary and "tls12" in summary
+    assert "None" not in summary
+
+
+def testParseOutput_whenPrivateHeaders_redactsRenderedTechnicalDetail(
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    result["response"] = (
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=synthetic-private\r\n\r\nresponse"
+    )
+    result["curl-command"] = "curl -b sid=synthetic-private https://example.org/"
+    result["extracted-results"] = ["Set-Cookie: sid=synthetic-private"]
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    report.assert_called_once()
+    detail = report.call_args.kwargs["technical_detail"]
+    assert "synthetic-private" not in detail
+    assert "Set-Cookie: [redacted]" in detail
+    assert "HTTP status**: 200" in detail
+    assert "Reproduction" not in detail

@@ -1529,6 +1529,47 @@ def build_basic_credential_from_args(
     return credentials
 
 
+def _finding_summary(result: dict[str, Any]) -> str:
+    """Summarize the reported match before the raw evidence."""
+    template = (
+        result.get("template-id") or result["info"].get("name") or "Unnamed template"
+    )
+    lines = [f"**Template**: `{template}`"]
+    target = result.get("matched-at") or result.get("host")
+    if target:
+        # Do not duplicate URL credentials, query parameters or fragments.
+        try:
+            endpoint = parse.urlsplit(target if "://" in target else "//" + target)
+            host = endpoint.hostname
+            if host and endpoint.port is not None:
+                host = (
+                    f"[{host}]:{endpoint.port}"
+                    if ":" in host
+                    else f"{host}:{endpoint.port}"
+                )
+        except ValueError:
+            host = None
+        if host:
+            lines.append(f"- **Host**: `{host}`")
+    if result.get("type"):
+        lines.append(f"- **Protocol or runner**: `{result['type']}`")
+    if result.get("matcher-status") is True and result.get("matcher-name"):
+        lines.append(f"- **Matcher**: `{result['matcher-name']}`")
+    response = result.get("response") or ""
+    status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", response)
+    if status:
+        lines.append(f"- **HTTP status**: {status[1]}")
+    extracted = result.get("extracted-results") or []
+    if extracted:
+        lines.append("- **Extracted values**")
+        lines.extend(f"  * {value}" for value in extracted)
+    elif not result.get("matcher-name"):
+        lines.append(
+            "- No named matcher or extracted value was supplied. Review the evidence below."
+        )
+    return "\n".join(lines) + "\n\n"
+
+
 class AgentNuclei(
     agent.Agent,
     agent_report_vulnerability_mixin.AgentReportVulnMixin,
@@ -1785,52 +1826,41 @@ class AgentNuclei(
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
-                technical_detail = ""
-                matcher_status = nuclei_data_dict.get("matcher-status", False)
-                matcher_name = nuclei_data_dict.get("matcher-name", None)
                 matched_at = nuclei_data_dict.get("matched-at")
-                if matcher_status is True and matcher_name is not None:
-                    technical_detail += (
-                        f"""Matched : `{matcher_name}` at `{matched_at}`\n"""
-                    )
-
                 template_info = nuclei_data_dict["info"]
-                extracted_results = nuclei_data_dict.get("extracted-results", [])
-                if len(extracted_results) > 0:
-                    technical_detail += f"""### {template_info.get("name")}: \n"""
-                    for value in extracted_results:
-                        technical_detail += f"""* {value}\n"""
+                evidence = formatters.report_evidence(nuclei_data_dict)
+                technical_detail = _finding_summary(evidence)
 
-                curl_command = nuclei_data_dict.get("curl-command")
+                curl_command = evidence.get("curl-command")
                 if curl_command is not None:
                     technical_detail += f""" #### Reproduction `curl` command:  \n```bash\n{curl_command}\n``` \n """
 
-                req_type = nuclei_data_dict.get("type")
-                request = nuclei_data_dict.get("request")
+                req_type = evidence.get("type")
+                request = evidence.get("request")
                 if request is not None:
                     truncated_request = formatters.truncate(
                         value=request, truncate_size=FINDING_MAX_SIZE
                     )
                     technical_detail += f""" #### Request:  \n```{req_type}  \n{truncated_request}\n``` \n"""
 
-                response = nuclei_data_dict.get("response")
+                response = evidence.get("response")
                 if response is not None:
                     truncated_reponse = formatters.truncate(
                         value=response, truncate_size=FINDING_MAX_SIZE
                     )
                     technical_detail += f""" #### Response:  \n```{req_type}  \n{truncated_reponse}\n``` \n """
 
-                nuclei_data_dict.pop("template", None)
-                nuclei_data_dict.pop("template-id", None)
-                nuclei_data_dict.pop("template-url", None)
-                nuclei_data_dict.pop("request", None)
-                nuclei_data_dict.pop("response", None)
-                nuclei_data_dict.pop("curl-command", None)
-                nuclei_data_dict["info"].pop("author", None)
-                nuclei_data_dict["info"].pop("tags", None)
+                evidence.pop("template", None)
+                evidence.pop("template-id", None)
+                evidence.pop("template-url", None)
+                evidence.pop("request", None)
+                evidence.pop("response", None)
+                evidence.pop("curl-command", None)
+                evidence["info"].pop("author", None)
+                evidence["info"].pop("tags", None)
 
                 minified_data_dict = formatters.minify_dict(
-                    nuclei_data_dict, formatters.truncate
+                    evidence, formatters.truncate
                 )
                 scan_results = json.dumps(minified_data_dict, indent=4, sort_keys=True)
                 technical_detail += f"""```json\n  {scan_results} \n ``` """
