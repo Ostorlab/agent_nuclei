@@ -31,6 +31,7 @@ from agent import formatters, helpers
 from agent.vpn import wg_vpn
 
 FINDING_MAX_SIZE = 4096
+MAX_REPORTED_EXTRACTED_VALUES = 10
 
 logging.basicConfig(
     format="%(message)s",
@@ -1572,12 +1573,12 @@ def _finding_summary(result: dict[str, Any]) -> str:
     if isinstance(extracted, list) and len(extracted) > 0:
         lines.append("- **Extracted values**")
         lines.extend(
-            f"  * {formatters.truncate(str(value))}" for value in extracted[:10]
+            f"  * {formatters.truncate(str(value))}"
+            for value in extracted[:MAX_REPORTED_EXTRACTED_VALUES]
         )
-        if len(extracted) > 10:
-            lines.append(
-                f"  * {len(extracted) - 10} additional values omitted from the summary."
-            )
+        omitted = len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
+        if omitted > 0:
+            lines.append(f"  * {omitted} additional values omitted from the summary.")
     elif has_matcher is False:
         lines.append(
             "- No named matcher or extracted value was supplied. Review the evidence below."
@@ -1868,6 +1869,18 @@ class AgentNuclei(
                 evidence.pop("curl-command", None)
                 evidence["info"].pop("author", None)
                 evidence["info"].pop("tags", None)
+
+                extracted = evidence.get("extracted-results")
+                if (
+                    isinstance(extracted, list)
+                    and len(extracted) > MAX_REPORTED_EXTRACTED_VALUES
+                ):
+                    evidence["extracted-results"] = extracted[
+                        :MAX_REPORTED_EXTRACTED_VALUES
+                    ]
+                    evidence["extracted-results-omitted"] = (
+                        len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
+                    )
 
                 minified_data_dict = formatters.minify_dict(
                     evidence, formatters.truncate

@@ -4357,3 +4357,33 @@ def testParseOutput_whenOversizedEvidence_labelsEachTruncatedBlock(
     assert detail.count(f"(first {limit} characters)") == 3
     assert detail.count("x" * limit) == 3
     assert "hidden-tail" not in detail
+
+
+@pytest.mark.parametrize("count", [10, 1000])
+def testParseOutput_whenExtractedValues_capsMetadataAndCountsOmissions(
+    count: int,
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    values = [f"value-{index}" for index in range(count)]
+    result["extracted-results"] = values
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    detail = report.call_args.kwargs["technical_detail"]
+    metadata = json.loads(
+        detail.split("#### Report metadata\n\n```json\n")[1].split("\n```")[0]
+    )
+    assert metadata["extracted-results"] == values[:10]
+    if count > 10:
+        assert metadata["extracted-results-omitted"] == count - 10
+        assert f"{count - 10} additional values omitted" in detail
+    else:
+        assert "extracted-results-omitted" not in metadata
+        assert "additional values omitted" not in detail
