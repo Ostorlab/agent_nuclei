@@ -4277,6 +4277,25 @@ def testFindingSummary_whenUnnamedMatch_showsContextWithoutUrlSecrets() -> None:
     assert "pass" not in summary and "hidden" not in summary
 
 
+def testFindingSummary_whenMalformedFields_omitsInvalidEvidence() -> None:
+    summary = agent_nuclei._finding_summary(
+        {
+            "info": None,
+            "matched-at": 42,
+            "response": 200,
+            "extracted-results": "invalid",
+            "matcher-name": "",
+            "matcher-status": True,
+        }
+    )
+    assert "`Unnamed template`" in summary
+    assert "**Host**" not in summary
+    assert "**HTTP status**" not in summary
+    assert "**Extracted values**" not in summary
+    assert "**Matcher**" not in summary
+    assert "No named matcher" in summary
+
+
 def testFindingSummary_whenExtractedValues_retainsEvidence() -> None:
     summary = agent_nuclei._finding_summary(
         {"info": {"name": "Version"}, "extracted-results": ["tls12"]}

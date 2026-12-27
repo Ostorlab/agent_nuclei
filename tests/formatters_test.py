@@ -88,7 +88,7 @@ def testMinifyDict_whenNestedDictsAndList_shouldMinifyStringValues(
     }
 
 
-def testReportEvidence_whenPrivateHeaders_redactsCopiesBeforeTruncation() -> None:
+def testReportEvidence_whenPrivateHeaders_redactsCopyAndPreservesOriginal() -> None:
     raw = {
         "request": "GET / HTTP/1.1\r\nCookie: sid=hidden\r\nAuthorization: Bearer hidden\r\n\r\n",
         "response": "HTTP/1.1 200 OK\r\nSet-Cookie: sid=hidden\r\n folded-hidden\r\nsEt-CoOkIe: second=hidden\r\nContent-Type: text/plain\r\n\r\nbody",

@@ -1531,17 +1531,22 @@ def build_basic_credential_from_args(
 
 def _finding_summary(result: dict[str, Any]) -> str:
     """Summarize the reported match before the raw evidence."""
-    template = (
-        result.get("template-id") or result["info"].get("name") or "Unnamed template"
-    )
+    template = result.get("template-id")
+    if not isinstance(template, str) or template == "":
+        info = result.get("info")
+        template = info.get("name") if isinstance(info, dict) else None
+    if not isinstance(template, str) or template == "":
+        template = "Unnamed template"
     lines = [f"**Template**: `{template}`"]
-    target = result.get("matched-at") or result.get("host")
-    if target:
+    target = result.get("matched-at")
+    if not isinstance(target, str) or target == "":
+        target = result.get("host")
+    if isinstance(target, str) and target != "":
         # Do not duplicate URL credentials, query parameters or fragments.
         try:
             endpoint = parse.urlsplit(target if "://" in target else "//" + target)
             host = endpoint.hostname
-            if host and endpoint.port is not None:
+            if host is not None and endpoint.port is not None:
                 host = (
                     f"[{host}]:{endpoint.port}"
                     if ":" in host
@@ -1549,21 +1554,25 @@ def _finding_summary(result: dict[str, Any]) -> str:
                 )
         except ValueError:
             host = None
-        if host:
+        if host is not None and host != "":
             lines.append(f"- **Host**: `{host}`")
-    if result.get("type"):
-        lines.append(f"- **Protocol or runner**: `{result['type']}`")
-    if result.get("matcher-status") is True and result.get("matcher-name"):
-        lines.append(f"- **Matcher**: `{result['matcher-name']}`")
-    response = result.get("response") or ""
-    status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", response)
-    if status:
-        lines.append(f"- **HTTP status**: {status[1]}")
-    extracted = result.get("extracted-results") or []
-    if extracted:
+    protocol = result.get("type")
+    if isinstance(protocol, str) and protocol != "":
+        lines.append(f"- **Protocol or runner**: `{protocol}`")
+    matcher = result.get("matcher-name")
+    has_matcher = isinstance(matcher, str) and matcher != ""
+    if result.get("matcher-status") is True and has_matcher is True:
+        lines.append(f"- **Matcher**: `{matcher}`")
+    response = result.get("response")
+    if isinstance(response, str):
+        status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", response)
+        if status is not None:
+            lines.append(f"- **HTTP status**: {status[1]}")
+    extracted = result.get("extracted-results")
+    if isinstance(extracted, list) and len(extracted) > 0:
         lines.append("- **Extracted values**")
         lines.extend(f"  * {value}" for value in extracted)
-    elif not result.get("matcher-name"):
+    elif has_matcher is False:
         lines.append(
             "- No named matcher or extracted value was supplied. Review the evidence below."
         )
