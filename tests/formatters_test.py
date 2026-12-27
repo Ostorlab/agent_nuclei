@@ -112,3 +112,26 @@ def testReportEvidence_whenOrdinaryHeaders_preservesEvidence() -> None:
         "curl-command": "curl https://example.org/",
     }
     assert formatters.report_evidence(raw) == raw
+
+
+def testReportBlock_whenCodeFencesInEvidence_keepsBlockIntact() -> None:
+    for language in (None, "bad\nheading"):
+        block = formatters.report_block("Response", language, "start\n```\nend")
+        assert block == "#### Response\n\n````text\nstart\n```\nend\n````\n\n"
+
+
+def testReportEvidence_whenApiHeadersPresent_masksValuesAndDropsCommand() -> None:
+    raw = {
+        "request": "X-Api-Key: private\r\nx-auth-token: private",
+        "headers": {"X-Auth-Token": "private"},
+        "curl-command": "curl -H 'X-Api-Key: private' https://host.example",
+    }
+    safe = formatters.report_evidence(raw)
+    assert "private" not in str(safe)
+    assert "curl-command" not in safe
+
+
+def testReportEvidence_whenShortProxyUserOption_omitsCommand() -> None:
+    assert "curl-command" not in formatters.report_evidence(
+        {"curl-command": "curl -U user:private https://host.example"}
+    )

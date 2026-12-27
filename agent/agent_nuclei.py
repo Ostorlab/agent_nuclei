@@ -31,6 +31,7 @@ from agent import formatters, helpers
 from agent.vpn import wg_vpn
 
 FINDING_MAX_SIZE = 4096
+MAX_REPORTED_EXTRACTED_VALUES = 10
 
 logging.basicConfig(
     format="%(message)s",
@@ -1571,7 +1572,13 @@ def _finding_summary(result: dict[str, Any]) -> str:
     extracted = result.get("extracted-results")
     if isinstance(extracted, list) and len(extracted) > 0:
         lines.append("- **Extracted values**")
-        lines.extend(f"  * {value}" for value in extracted)
+        lines.extend(
+            f"  * {formatters.truncate(str(value))}"
+            for value in extracted[:MAX_REPORTED_EXTRACTED_VALUES]
+        )
+        omitted = len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
+        if omitted > 0:
+            lines.append(f"  * {omitted} additional values omitted from the summary.")
     elif has_matcher is False:
         lines.append(
             "- No named matcher or extracted value was supplied. Review the evidence below."
@@ -1840,24 +1847,19 @@ class AgentNuclei(
                 evidence = formatters.report_evidence(nuclei_data_dict)
                 technical_detail = _finding_summary(evidence)
 
-                curl_command = evidence.get("curl-command")
-                if curl_command is not None:
-                    technical_detail += f""" #### Reproduction `curl` command:  \n```bash\n{curl_command}\n``` \n """
-
-                req_type = evidence.get("type")
-                request = evidence.get("request")
-                if request is not None:
-                    truncated_request = formatters.truncate(
-                        value=request, truncate_size=FINDING_MAX_SIZE
-                    )
-                    technical_detail += f""" #### Request:  \n```{req_type}  \n{truncated_request}\n``` \n"""
-
-                response = evidence.get("response")
-                if response is not None:
-                    truncated_reponse = formatters.truncate(
-                        value=response, truncate_size=FINDING_MAX_SIZE
-                    )
-                    technical_detail += f""" #### Response:  \n```{req_type}  \n{truncated_reponse}\n``` \n """
+                for field, title, language in (
+                    ("curl-command", "Reproduction `curl` command", "bash"),
+                    ("request", "Request", evidence.get("type")),
+                    ("response", "Response", evidence.get("type")),
+                ):
+                    content = evidence.get(field)
+                    if isinstance(content, str) and content != "":
+                        heading = title
+                        if len(content) > FINDING_MAX_SIZE:
+                            heading += f" (first {FINDING_MAX_SIZE} characters)"
+                        technical_detail += formatters.report_block(
+                            heading, language, content[:FINDING_MAX_SIZE]
+                        )
 
                 evidence.pop("template", None)
                 evidence.pop("template-id", None)
@@ -1868,11 +1870,25 @@ class AgentNuclei(
                 evidence["info"].pop("author", None)
                 evidence["info"].pop("tags", None)
 
+                extracted = evidence.get("extracted-results")
+                if (
+                    isinstance(extracted, list)
+                    and len(extracted) > MAX_REPORTED_EXTRACTED_VALUES
+                ):
+                    evidence["extracted-results"] = extracted[
+                        :MAX_REPORTED_EXTRACTED_VALUES
+                    ]
+                    evidence["extracted-results-omitted"] = (
+                        len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
+                    )
+
                 minified_data_dict = formatters.minify_dict(
                     evidence, formatters.truncate
                 )
                 scan_results = json.dumps(minified_data_dict, indent=4, sort_keys=True)
-                technical_detail += f"""```json\n  {scan_results} \n ``` """
+                technical_detail += formatters.report_block(
+                    "Report metadata", "json", scan_results
+                )
 
                 severity = template_info.get("severity")
                 vuln_location = helpers.build_vuln_location(matched_at)
