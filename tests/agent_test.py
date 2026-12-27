@@ -4328,3 +4328,10 @@ def testParseOutput_whenPrivateHeaders_redactsRenderedTechnicalDetail(
     assert "Set-Cookie: [redacted]" in detail
     assert "HTTP status**: 200" in detail
     assert "Reproduction" not in detail
+
+
+def testFindingSummary_whenManyValues_limitsSummarySize() -> None:
+    summary = agent_nuclei._finding_summary({"extracted-results": ["x" * 800] * 12})
+    assert "Unnamed template" in summary
+    assert "2 additional values omitted" in summary
+    assert "x" * 257 not in summary

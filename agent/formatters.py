@@ -51,12 +51,12 @@ def minify_dict(
 
 
 _PRIVATE_HEADER = re.compile(
-    r"(?im)^[ \t]*(set-cookie|cookie|authorization|proxy-authorization)[ \t]*:"
+    r"(?im)^[ \t]*(set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token)[ \t]*:"
     r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"
 )
 _PRIVATE_CURL = re.compile(
-    r"(?i)\b(?:set-cookie|cookie|authorization|proxy-authorization)\s*:|"
-    r"(?:^|\s)(?:--cookie(?:=|\s)|-b|--user(?:=|\s)|-u)"
+    r"(?i)\b(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token)\s*:|"
+    r"(?:^|\s)(?:--oauth2-bearer(?:=|\s)|--proxy-user(?:=|\s)|--cookie(?:=|\s)|-b|--user(?:=|\s)|-u)"
 )
 
 
@@ -82,6 +82,19 @@ def report_evidence(result: dict[str, Any]) -> dict[str, Any]:
     """Create a report copy after the original data has been used for matching."""
     evidence: dict[str, Any] = redact_report_headers(result)
     # A partial command can be misleading. Omit it if it embeds private headers.
-    if _PRIVATE_CURL.search(result.get("curl-command") or ""):
+    command = result.get("curl-command")
+    if not isinstance(command, str) or _PRIVATE_CURL.search(command):
         evidence.pop("curl-command", None)
     return evidence
+
+
+def report_block(heading: str, language: str | None, content: str) -> str:
+    """Keep embedded backticks inside a single Markdown evidence block."""
+    longest = max((len(run) for run in re.findall(r"`+", content)), default=0)
+    fence = "`" * max(3, longest + 1)
+    syntax = (
+        language
+        if isinstance(language, str) and re.fullmatch(r"[a-zA-Z0-9_+-]+", language)
+        else "text"
+    )
+    return f"#### {heading}\n\n{fence}{syntax}\n{content}\n{fence}\n\n"

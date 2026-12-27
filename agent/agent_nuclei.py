@@ -1571,7 +1571,13 @@ def _finding_summary(result: dict[str, Any]) -> str:
     extracted = result.get("extracted-results")
     if isinstance(extracted, list) and len(extracted) > 0:
         lines.append("- **Extracted values**")
-        lines.extend(f"  * {value}" for value in extracted)
+        lines.extend(
+            f"  * {formatters.truncate(str(value))}" for value in extracted[:10]
+        )
+        if len(extracted) > 10:
+            lines.append(
+                f"  * {len(extracted) - 10} additional values omitted from the summary."
+            )
     elif has_matcher is False:
         lines.append(
             "- No named matcher or extracted value was supplied. Review the evidence below."
@@ -1841,23 +1847,20 @@ class AgentNuclei(
                 technical_detail = _finding_summary(evidence)
 
                 curl_command = evidence.get("curl-command")
-                if curl_command is not None:
-                    technical_detail += f""" #### Reproduction `curl` command:  \n```bash\n{curl_command}\n``` \n """
-
-                req_type = evidence.get("type")
-                request = evidence.get("request")
-                if request is not None:
-                    truncated_request = formatters.truncate(
-                        value=request, truncate_size=FINDING_MAX_SIZE
+                if isinstance(curl_command, str) and curl_command != "":
+                    technical_detail += formatters.report_block(
+                        "Reproduction `curl` command", "bash", curl_command
                     )
-                    technical_detail += f""" #### Request:  \n```{req_type}  \n{truncated_request}\n``` \n"""
 
-                response = evidence.get("response")
-                if response is not None:
-                    truncated_reponse = formatters.truncate(
-                        value=response, truncate_size=FINDING_MAX_SIZE
-                    )
-                    technical_detail += f""" #### Response:  \n```{req_type}  \n{truncated_reponse}\n``` \n """
+                for field in ("request", "response"):
+                    content = evidence.get(field)
+                    if isinstance(content, str) and content != "":
+                        heading = field.capitalize()
+                        if len(content) > FINDING_MAX_SIZE:
+                            heading += f" (first {FINDING_MAX_SIZE} characters)"
+                        technical_detail += formatters.report_block(
+                            heading, evidence.get("type"), content[:FINDING_MAX_SIZE]
+                        )
 
                 evidence.pop("template", None)
                 evidence.pop("template-id", None)
@@ -1872,7 +1875,9 @@ class AgentNuclei(
                     evidence, formatters.truncate
                 )
                 scan_results = json.dumps(minified_data_dict, indent=4, sort_keys=True)
-                technical_detail += f"""```json\n  {scan_results} \n ``` """
+                technical_detail += formatters.report_block(
+                    "Report metadata", "json", scan_results
+                )
 
                 severity = template_info.get("severity")
                 vuln_location = helpers.build_vuln_location(matched_at)
