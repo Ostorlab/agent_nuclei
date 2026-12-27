@@ -135,3 +135,9 @@ def testReportEvidence_whenShortProxyUserOption_omitsCommand() -> None:
     assert "curl-command" not in formatters.report_evidence(
         {"curl-command": "curl -U user:private https://host.example"}
     )
+
+
+def testReportEvidence_whenCommandIsNotText_omitsCommand() -> None:
+    assert "curl-command" not in formatters.report_evidence(
+        {"curl-command": ["invalid"]}
+    )

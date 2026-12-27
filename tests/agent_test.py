@@ -4387,3 +4387,21 @@ def testParseOutput_whenExtractedValues_capsMetadataAndCountsOmissions(
     else:
         assert "extracted-results-omitted" not in metadata
         assert "additional values omitted" not in detail
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_host"),
+    [
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("https://[::1]/a", "[::1]"),
+        ("https://user:private@[2001:db8::2]:443/path?private", "[2001:db8::2]:443"),
+        ("[::1]:8443", "[::1]:8443"),
+        ("example.org:443", "example.org:443"),
+    ],
+)
+def testFindingSummary_whenHostWithOptionalPort_preservesAddress(
+    target: str, expected_host: str
+) -> None:
+    summary = agent_nuclei._finding_summary({"matched-at": target})
+    assert f"- **Host**: `{expected_host}`" in summary.splitlines()
+    assert "private" not in summary

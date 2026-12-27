@@ -1530,6 +1530,23 @@ def build_basic_credential_from_args(
     return credentials
 
 
+def _summary_host(target: str) -> str | None:
+    """Render only the host and explicit port, without URL credentials or query data."""
+    try:
+        # urlsplit interprets the first colon in a bare IPv6 literal as a port separator.
+        if target.count(":") >= 2 and re.fullmatch(r"[0-9a-fA-F:.]+", target):
+            return f"[{ipaddress.IPv6Address(target)}]"
+        endpoint = parse.urlsplit(target if "://" in target else "//" + target)
+        host = endpoint.hostname
+        if host is None:
+            return None
+        if ":" in host:
+            host = f"[{host}]"
+        return host if endpoint.port is None else f"{host}:{endpoint.port}"
+    except ValueError:
+        return None
+
+
 def _finding_summary(result: dict[str, Any]) -> str:
     """Summarize the reported match before the raw evidence."""
     template = result.get("template-id")
@@ -1543,18 +1560,7 @@ def _finding_summary(result: dict[str, Any]) -> str:
     if not isinstance(target, str) or target == "":
         target = result.get("host")
     if isinstance(target, str) and target != "":
-        # Do not duplicate URL credentials, query parameters or fragments.
-        try:
-            endpoint = parse.urlsplit(target if "://" in target else "//" + target)
-            host = endpoint.hostname
-            if host is not None and endpoint.port is not None:
-                host = (
-                    f"[{host}]:{endpoint.port}"
-                    if ":" in host
-                    else f"{host}:{endpoint.port}"
-                )
-        except ValueError:
-            host = None
+        host = _summary_host(target)
         if host is not None and host != "":
             lines.append(f"- **Host**: `{host}`")
     protocol = result.get("type")
