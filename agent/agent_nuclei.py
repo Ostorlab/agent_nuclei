@@ -31,6 +31,7 @@ from agent import formatters, helpers
 from agent.vpn import wg_vpn
 
 FINDING_MAX_SIZE = 4096
+MAX_REPORTED_EXTRACTED_VALUES = 10
 
 logging.basicConfig(
     format="%(message)s",
@@ -1529,6 +1530,68 @@ def build_basic_credential_from_args(
     return credentials
 
 
+def _summary_host(target: str) -> str | None:
+    """Render only the host and explicit port, without URL credentials or query data."""
+    try:
+        # urlsplit interprets the first colon in a bare IPv6 literal as a port separator.
+        if target.count(":") >= 2 and re.fullmatch(r"[0-9a-fA-F:.]+", target):
+            return f"[{ipaddress.IPv6Address(target)}]"
+        endpoint = parse.urlsplit(target if "://" in target else "//" + target)
+        host = endpoint.hostname
+        if host is None:
+            return None
+        if ":" in host:
+            host = f"[{host}]"
+        return host if endpoint.port is None else f"{host}:{endpoint.port}"
+    except ValueError:
+        return None
+
+
+def _finding_summary(result: dict[str, Any]) -> str:
+    """Summarize the reported match before the raw evidence."""
+    template = result.get("template-id")
+    if not isinstance(template, str) or template == "":
+        info = result.get("info")
+        template = info.get("name") if isinstance(info, dict) else None
+    if not isinstance(template, str) or template == "":
+        template = "Unnamed template"
+    lines = [f"**Template**: `{template}`"]
+    target = result.get("matched-at")
+    if not isinstance(target, str) or target == "":
+        target = result.get("host")
+    if isinstance(target, str) and target != "":
+        host = _summary_host(target)
+        if host is not None and host != "":
+            lines.append(f"- **Host**: `{host}`")
+    protocol = result.get("type")
+    if isinstance(protocol, str) and protocol != "":
+        lines.append(f"- **Protocol or runner**: `{protocol}`")
+    matcher = result.get("matcher-name")
+    has_matcher = isinstance(matcher, str) and matcher != ""
+    if result.get("matcher-status") is True and has_matcher is True:
+        lines.append(f"- **Matcher**: `{matcher}`")
+    response = result.get("response")
+    if isinstance(response, str):
+        status = re.match(r"HTTP/[0-9.]+ (\d{3})\b", response)
+        if status is not None:
+            lines.append(f"- **HTTP status**: {status[1]}")
+    extracted = result.get("extracted-results")
+    if isinstance(extracted, list) and len(extracted) > 0:
+        lines.append("- **Extracted values**")
+        lines.extend(
+            f"  * {formatters.truncate(str(value))}"
+            for value in extracted[:MAX_REPORTED_EXTRACTED_VALUES]
+        )
+        omitted = len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
+        if omitted > 0:
+            lines.append(f"  * {omitted} additional values omitted from the summary.")
+    elif has_matcher is False:
+        lines.append(
+            "- No named matcher or extracted value was supplied. Review the evidence below."
+        )
+    return "\n".join(lines) + "\n\n"
+
+
 class AgentNuclei(
     agent.Agent,
     agent_report_vulnerability_mixin.AgentReportVulnMixin,
@@ -1785,55 +1848,53 @@ class AgentNuclei(
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
-                technical_detail = ""
-                matcher_status = nuclei_data_dict.get("matcher-status", False)
-                matcher_name = nuclei_data_dict.get("matcher-name", None)
                 matched_at = nuclei_data_dict.get("matched-at")
-                if matcher_status is True and matcher_name is not None:
-                    technical_detail += (
-                        f"""Matched : `{matcher_name}` at `{matched_at}`\n"""
-                    )
-
                 template_info = nuclei_data_dict["info"]
-                extracted_results = nuclei_data_dict.get("extracted-results", [])
-                if len(extracted_results) > 0:
-                    technical_detail += f"""### {template_info.get("name")}: \n"""
-                    for value in extracted_results:
-                        technical_detail += f"""* {value}\n"""
+                evidence = formatters.report_evidence(nuclei_data_dict)
+                technical_detail = _finding_summary(evidence)
 
-                curl_command = nuclei_data_dict.get("curl-command")
-                if curl_command is not None:
-                    technical_detail += f""" #### Reproduction `curl` command:  \n```bash\n{curl_command}\n``` \n """
+                for field, title, language in (
+                    ("curl-command", "Reproduction `curl` command", "bash"),
+                    ("request", "Request", evidence.get("type")),
+                    ("response", "Response", evidence.get("type")),
+                ):
+                    content = evidence.get(field)
+                    if isinstance(content, str) and content != "":
+                        heading = title
+                        if len(content) > FINDING_MAX_SIZE:
+                            heading += f" (first {FINDING_MAX_SIZE} characters)"
+                        technical_detail += formatters.report_block(
+                            heading, language, content[:FINDING_MAX_SIZE]
+                        )
 
-                req_type = nuclei_data_dict.get("type")
-                request = nuclei_data_dict.get("request")
-                if request is not None:
-                    truncated_request = formatters.truncate(
-                        value=request, truncate_size=FINDING_MAX_SIZE
+                evidence.pop("template", None)
+                evidence.pop("template-id", None)
+                evidence.pop("template-url", None)
+                evidence.pop("request", None)
+                evidence.pop("response", None)
+                evidence.pop("curl-command", None)
+                evidence["info"].pop("author", None)
+                evidence["info"].pop("tags", None)
+
+                extracted = evidence.get("extracted-results")
+                if (
+                    isinstance(extracted, list)
+                    and len(extracted) > MAX_REPORTED_EXTRACTED_VALUES
+                ):
+                    evidence["extracted-results"] = extracted[
+                        :MAX_REPORTED_EXTRACTED_VALUES
+                    ]
+                    evidence["extracted-results-omitted"] = (
+                        len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
                     )
-                    technical_detail += f""" #### Request:  \n```{req_type}  \n{truncated_request}\n``` \n"""
-
-                response = nuclei_data_dict.get("response")
-                if response is not None:
-                    truncated_reponse = formatters.truncate(
-                        value=response, truncate_size=FINDING_MAX_SIZE
-                    )
-                    technical_detail += f""" #### Response:  \n```{req_type}  \n{truncated_reponse}\n``` \n """
-
-                nuclei_data_dict.pop("template", None)
-                nuclei_data_dict.pop("template-id", None)
-                nuclei_data_dict.pop("template-url", None)
-                nuclei_data_dict.pop("request", None)
-                nuclei_data_dict.pop("response", None)
-                nuclei_data_dict.pop("curl-command", None)
-                nuclei_data_dict["info"].pop("author", None)
-                nuclei_data_dict["info"].pop("tags", None)
 
                 minified_data_dict = formatters.minify_dict(
-                    nuclei_data_dict, formatters.truncate
+                    evidence, formatters.truncate
                 )
                 scan_results = json.dumps(minified_data_dict, indent=4, sort_keys=True)
-                technical_detail += f"""```json\n  {scan_results} \n ``` """
+                technical_detail += formatters.report_block(
+                    "Report metadata", "json", scan_results
+                )
 
                 severity = template_info.get("severity")
                 vuln_location = helpers.build_vuln_location(matched_at)

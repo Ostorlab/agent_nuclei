@@ -1,5 +1,6 @@
 """Module exposing functionalities to format technical details of the findings before emitting them."""
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -47,3 +48,53 @@ def minify_dict(
         return new_dict
     else:
         return handler(value, truncate_size)
+
+
+_PRIVATE_HEADER = re.compile(
+    r"(?im)^[ \t]*(set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token)[ \t]*:"
+    r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"
+)
+_PRIVATE_CURL = re.compile(
+    r"(?i)\b(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token)\s*:|"
+    r"(?:^|\s)(?:--oauth2-bearer(?:=|\s)|--proxy-user(?:=|\s)|--cookie(?:=|\s)|-b|--user(?:=|\s)|-[uU])"
+)
+
+
+def redact_report_headers(value: Any) -> Any:
+    """Remove private header values before truncating or duplicating evidence."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                "[redacted]"
+                if _PRIVATE_HEADER.fullmatch(f"{key}:")
+                else redact_report_headers(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_report_headers(item) for item in value]
+    if isinstance(value, str):
+        return _PRIVATE_HEADER.sub(r"\1: [redacted]", value)
+    return value
+
+
+def report_evidence(result: dict[str, Any]) -> dict[str, Any]:
+    """Create a report copy after the original data has been used for matching."""
+    evidence: dict[str, Any] = redact_report_headers(result)
+    # A partial command can be misleading. Omit it if it embeds private headers.
+    command = result.get("curl-command")
+    if not isinstance(command, str) or _PRIVATE_CURL.search(command):
+        evidence.pop("curl-command", None)
+    return evidence
+
+
+def report_block(heading: str, language: str | None, content: str) -> str:
+    """Keep embedded backticks inside a single Markdown evidence block."""
+    longest = max((len(run) for run in re.findall(r"`+", content)), default=0)
+    fence = "`" * max(3, longest + 1)
+    syntax = (
+        language
+        if isinstance(language, str) and re.fullmatch(r"[a-zA-Z0-9_+-]+", language)
+        else "text"
+    )
+    return f"#### {heading}\n\n{fence}{syntax}\n{content}\n{fence}\n\n"

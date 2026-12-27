@@ -35,7 +35,7 @@ def testAgentNuclei_whenBinaryAvailable_RunScan(
         == "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
     )
     assert (
-        """Matched : `ats` at"""
+        """**Matcher**: `ats`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -688,7 +688,7 @@ def testAgentNuclei_whenNucleiReportsCriticalFinding_emitsCriticalVulnerability(
         == "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
     )
     assert (
-        """Matched : `ats` at"""
+        """**Matcher**: `ats`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -718,7 +718,11 @@ def testAgentNuclei_whenNucleiProcessLink_emitsTechnicalDetailWithLink(
 
     mock_report_vulnerability.assert_called_once()
     assert (
-        """Matched : `tls-1.1` at `api.mixpanel.com:443`"""
+        "`api.mixpanel.com:443`"
+        in mock_report_vulnerability.call_args.kwargs["technical_detail"]
+    )
+    assert (
+        """**Matcher**: `tls-1.1`"""
         in mock_report_vulnerability.call_args.kwargs["technical_detail"]
     )
     assert (
@@ -4257,3 +4261,147 @@ def testIsCpanelBackupExcludeIpEchoFp_whenConservativeBranches_returnsExpected(
     assert (
         agent_nuclei._is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is expected
     )
+
+
+def testFindingSummary_whenUnnamedMatch_showsContextWithoutUrlSecrets() -> None:
+    summary = agent_nuclei._finding_summary(
+        {
+            "template-id": "test-page",
+            "type": "http",
+            "matched-at": "https://user:pass@example.org/path?key=hidden",
+            "response": "HTTP/1.1 200 OK\r\n",
+        }
+    )
+    assert "`test-page`" in summary and "`example.org`" in summary
+    assert "HTTP status**: 200" in summary and "No named matcher" in summary
+    assert "pass" not in summary and "hidden" not in summary
+
+
+def testFindingSummary_whenMalformedFields_omitsInvalidEvidence() -> None:
+    summary = agent_nuclei._finding_summary(
+        {
+            "info": None,
+            "matched-at": 42,
+            "response": 200,
+            "extracted-results": "invalid",
+            "matcher-name": "",
+            "matcher-status": True,
+        }
+    )
+    assert "`Unnamed template`" in summary
+    assert "**Host**" not in summary
+    assert "**HTTP status**" not in summary
+    assert "**Extracted values**" not in summary
+    assert "**Matcher**" not in summary
+    assert "No named matcher" in summary
+
+
+def testFindingSummary_whenExtractedValues_retainsEvidence() -> None:
+    summary = agent_nuclei._finding_summary(
+        {"info": {"name": "Version"}, "extracted-results": ["tls12"]}
+    )
+    assert "Version" in summary and "tls12" in summary
+    assert "None" not in summary
+
+
+def testParseOutput_whenPrivateHeaders_redactsRenderedTechnicalDetail(
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    result["response"] = (
+        "HTTP/1.1 200 OK\r\nSet-Cookie: sid=synthetic-private\r\n\r\nresponse"
+    )
+    result["curl-command"] = "curl -b sid=synthetic-private https://example.org/"
+    result["extracted-results"] = ["Set-Cookie: sid=synthetic-private"]
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    report.assert_called_once()
+    detail = report.call_args.kwargs["technical_detail"]
+    assert "synthetic-private" not in detail
+    assert "Set-Cookie: [redacted]" in detail
+    assert "HTTP status**: 200" in detail
+    assert "Reproduction" not in detail
+
+
+def testFindingSummary_whenManyValues_limitsSummarySize() -> None:
+    summary = agent_nuclei._finding_summary({"extracted-results": ["x" * 800] * 12})
+    assert "Unnamed template" in summary
+    assert "2 additional values omitted" in summary
+    assert "x" * 257 not in summary
+
+
+def testParseOutput_whenOversizedEvidence_labelsEachTruncatedBlock(
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    limit = agent_nuclei.FINDING_MAX_SIZE
+    for name in ("curl-command", "request", "response"):
+        result[name] = "x" * limit + "hidden-tail"
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    detail = report.call_args.kwargs["technical_detail"]
+    assert detail.count(f"(first {limit} characters)") == 3
+    assert detail.count("x" * limit) == 3
+    assert "hidden-tail" not in detail
+
+
+@pytest.mark.parametrize("count", [10, 1000])
+def testParseOutput_whenExtractedValues_capsMetadataAndCountsOmissions(
+    count: int,
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    values = [f"value-{index}" for index in range(count)]
+    result["extracted-results"] = values
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    detail = report.call_args.kwargs["technical_detail"]
+    metadata = json.loads(
+        detail.split("#### Report metadata\n\n```json\n")[1].split("\n```")[0]
+    )
+    assert metadata["extracted-results"] == values[:10]
+    if count > 10:
+        assert metadata["extracted-results-omitted"] == count - 10
+        assert f"{count - 10} additional values omitted" in detail
+    else:
+        assert "extracted-results-omitted" not in metadata
+        assert "additional values omitted" not in detail
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_host"),
+    [
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("https://[::1]/a", "[::1]"),
+        ("https://user:private@[2001:db8::2]:443/path?private", "[2001:db8::2]:443"),
+        ("[::1]:8443", "[::1]:8443"),
+        ("example.org:443", "example.org:443"),
+    ],
+)
+def testFindingSummary_whenHostWithOptionalPort_preservesAddress(
+    target: str, expected_host: str
+) -> None:
+    summary = agent_nuclei._finding_summary({"matched-at": target})
+    assert f"- **Host**: `{expected_host}`" in summary.splitlines()
+    assert "private" not in summary
