@@ -4405,3 +4405,22 @@ def testFindingSummary_whenHostWithOptionalPort_preservesAddress(
     summary = agent_nuclei._finding_summary({"matched-at": target})
     assert f"- **Host**: `{expected_host}`" in summary.splitlines()
     assert "private" not in summary
+
+
+@pytest.mark.parametrize("status", [{}, {"matcher-status": False}])
+def testFindingSummary_whenMatcherUnconfirmed_explainsMissingEvidence(
+    status: dict[str, bool],
+) -> None:
+    summary = agent_nuclei._finding_summary({"matcher-name": "example", **status})
+    assert "**Matcher**" not in summary
+    assert (
+        "No named matcher was confirmed and no extracted value was supplied." in summary
+    )
+
+
+def testFindingSummary_whenMatcherConfirmed_displaysNameWithoutFallback() -> None:
+    summary = agent_nuclei._finding_summary(
+        {"matcher-name": "example", "matcher-status": True}
+    )
+    assert "- **Matcher**: `example`" in summary
+    assert "No named matcher" not in summary

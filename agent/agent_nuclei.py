@@ -1567,8 +1567,12 @@ def _finding_summary(result: dict[str, Any]) -> str:
     if isinstance(protocol, str) and protocol != "":
         lines.append(f"- **Protocol or runner**: `{protocol}`")
     matcher = result.get("matcher-name")
-    has_matcher = isinstance(matcher, str) and matcher != ""
-    if result.get("matcher-status") is True and has_matcher is True:
+    matcher_displayed = (
+        result.get("matcher-status") is True
+        and isinstance(matcher, str)
+        and matcher != ""
+    )
+    if matcher_displayed:
         lines.append(f"- **Matcher**: `{matcher}`")
     response = result.get("response")
     if isinstance(response, str):
@@ -1585,9 +1589,9 @@ def _finding_summary(result: dict[str, Any]) -> str:
         omitted = len(extracted) - MAX_REPORTED_EXTRACTED_VALUES
         if omitted > 0:
             lines.append(f"  * {omitted} additional values omitted from the summary.")
-    elif has_matcher is False:
+    elif not matcher_displayed:
         lines.append(
-            "- No named matcher or extracted value was supplied. Review the evidence below."
+            "- No named matcher was confirmed and no extracted value was supplied. Review the evidence below."
         )
     return "\n".join(lines) + "\n\n"
 
