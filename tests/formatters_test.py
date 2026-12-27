@@ -129,3 +129,9 @@ def testReportEvidence_whenApiHeadersPresent_masksValuesAndDropsCommand() -> Non
     safe = formatters.report_evidence(raw)
     assert "private" not in str(safe)
     assert "curl-command" not in safe
+
+
+def testReportEvidence_whenShortProxyUserOption_omitsCommand() -> None:
+    assert "curl-command" not in formatters.report_evidence(
+        {"curl-command": "curl -U user:private https://host.example"}
+    )

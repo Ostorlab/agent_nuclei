@@ -56,7 +56,7 @@ _PRIVATE_HEADER = re.compile(
 )
 _PRIVATE_CURL = re.compile(
     r"(?i)\b(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token)\s*:|"
-    r"(?:^|\s)(?:--oauth2-bearer(?:=|\s)|--proxy-user(?:=|\s)|--cookie(?:=|\s)|-b|--user(?:=|\s)|-u)"
+    r"(?:^|\s)(?:--oauth2-bearer(?:=|\s)|--proxy-user(?:=|\s)|--cookie(?:=|\s)|-b|--user(?:=|\s)|-[uU])"
 )
 
 

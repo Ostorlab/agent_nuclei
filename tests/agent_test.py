@@ -4335,3 +4335,25 @@ def testFindingSummary_whenManyValues_limitsSummarySize() -> None:
     assert "Unnamed template" in summary
     assert "2 additional values omitted" in summary
     assert "x" * 257 not in summary
+
+
+def testParseOutput_whenOversizedEvidence_labelsEachTruncatedBlock(
+    tmp_path: pathlib.Path,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    result = json.loads(
+        pathlib.Path("tests/result_nuclei.json").read_text().splitlines()[0]
+    )
+    limit = agent_nuclei.FINDING_MAX_SIZE
+    for name in ("curl-command", "request", "response"):
+        result[name] = "x" * limit + "hidden-tail"
+    output = tmp_path / "result.json"
+    output.write_text(json.dumps(result))
+    mocker.patch.object(agent_nuclei, "OUTPUT_PATH", str(output))
+    report = mocker.patch.object(nuclei_agent_no_url_scope, "report_vulnerability")
+    nuclei_agent_no_url_scope._parse_output()
+    detail = report.call_args.kwargs["technical_detail"]
+    assert detail.count(f"(first {limit} characters)") == 3
+    assert detail.count("x" * limit) == 3
+    assert "hidden-tail" not in detail

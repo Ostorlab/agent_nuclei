@@ -1846,20 +1846,18 @@ class AgentNuclei(
                 evidence = formatters.report_evidence(nuclei_data_dict)
                 technical_detail = _finding_summary(evidence)
 
-                curl_command = evidence.get("curl-command")
-                if isinstance(curl_command, str) and curl_command != "":
-                    technical_detail += formatters.report_block(
-                        "Reproduction `curl` command", "bash", curl_command
-                    )
-
-                for field in ("request", "response"):
+                for field, title, language in (
+                    ("curl-command", "Reproduction `curl` command", "bash"),
+                    ("request", "Request", evidence.get("type")),
+                    ("response", "Response", evidence.get("type")),
+                ):
                     content = evidence.get(field)
                     if isinstance(content, str) and content != "":
-                        heading = field.capitalize()
+                        heading = title
                         if len(content) > FINDING_MAX_SIZE:
                             heading += f" (first {FINDING_MAX_SIZE} characters)"
                         technical_detail += formatters.report_block(
-                            heading, evidence.get("type"), content[:FINDING_MAX_SIZE]
+                            heading, language, content[:FINDING_MAX_SIZE]
                         )
 
                 evidence.pop("template", None)
