@@ -4414,6 +4414,23 @@ def testAgentNuclei_whenHotjarRumDetectMatchesActiveSnippet_shouldReport(
             },
             False,
         ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<script><!-- (function() { h._hjSettings = { hjid: 1932330 }; "
+                "})(); //--></script>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<SCRIPT><!-- window.hj = window.hj || []; //--></SCRIPT>",
+            },
+            False,
+        ),
     ],
     ids=[
         "different-template-id",
@@ -4429,15 +4446,17 @@ def testAgentNuclei_whenHotjarRumDetectMatchesActiveSnippet_shouldReport(
         "commented-window-hj",
         "active-window-hj",
         "unclosed-comment",
+        "legacy-script-comment-wrapped-active-marker",
+        "uppercase-legacy-script-comment-wrapped-active-marker",
     ],
 )
 def testIsHotjarRumDetectCommentedOutFp_whenConservativeBranches_returnsExpected(
     nuclei_data_dict: dict[str, Any], expected: bool
 ) -> None:
     """The predicate suppresses only a hotjar-rum-detect event whose Hotjar marker is present
-    solely inside HTML comments; another template, missing/empty/non-string response, malformed
-    response, body without a Hotjar marker, active marker or unclosed comment must stay
-    reportable."""
+    solely inside HTML comments outside raw-text script/style elements; another template,
+    missing/empty/non-string response, malformed response, body without a Hotjar marker,
+    active or legacy-script-comment-wrapped marker or unclosed comment must stay reportable."""
     assert (
         agent_nuclei._is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict)
         is expected
