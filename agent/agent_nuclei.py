@@ -437,6 +437,24 @@ ROBOTS_TXT_ENDPOINT_TEMPLATE_ID = "robots-txt-endpoint"
 # finding reported.
 CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID = "cpanel-backup-exclude-exposure"
 
+# The upstream hotjar-rum-detect template reports any 200 or 400 response whose body contains a
+# Hotjar tracking-code marker, including markers inside HTML comments. Admin-template pages ship
+# commented-out example snippets (e.g. `<!-- Hotjar Tracking Code for ... -->`) that browsers do
+# not execute, so a response whose only Hotjar markers are inside HTML comments is not running
+# Hotjar RUM and the finding is a false positive. The suppression removes HTML comments from the
+# body and keeps the finding reported when any Hotjar marker remains outside a comment; missing,
+# empty or non-string responses remain reported.
+HOTJAR_RUM_DETECT_TEMPLATE_ID = "hotjar-rum-detect"
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+HOTJAR_RUM_BODY_PATTERNS = (
+    re.compile(r"h\._hjSettings\s*=\s*\{\s*hjid\s*:"),
+    re.compile(r"_hjSettings\s*=\s*\{\s*hjid\s*:"),
+    re.compile(r"<script[^>]*src=['\"][^'\"]*static\.hotjar\.com[^'\"]*['\"]"),
+    re.compile(r"<script[^>]*src=['\"][^'\"]*script\.hotjar\.com[^'\"]*['\"]"),
+    re.compile(r"window\.hj\s*=\s*window\.hj\s*\|\|"),
+    re.compile(r"\(function\s*\([^)]*\)\s*\{[^}]*hotjar[^}]*hjid"),
+)
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
@@ -1472,6 +1490,43 @@ def _is_cpanel_backup_exclude_ip_echo_fp(
     return True
 
 
+def _is_hotjar_rum_detect_commented_out_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a hotjar-rum-detect finding matched only commented-out code.
+
+    The upstream hotjar-rum-detect template reports any 200 or 400 response whose body
+    contains a Hotjar tracking-code marker, including markers inside HTML comments. Admin
+    template pages ship commented-out example snippets that browsers do not execute, so a
+    response whose only Hotjar markers are inside HTML comments is not running Hotjar RUM.
+    The finding is suppressed only when the body carries a Hotjar marker and none outside an
+    HTML comment; a marker present in active markup keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a hotjar-rum-detect false positive on commented-out code.
+    """
+    if nuclei_data_dict.get("template-id") != HOTJAR_RUM_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    _, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        return False
+    if not any(
+        pattern.search(body) is not None for pattern in HOTJAR_RUM_BODY_PATTERNS
+    ):
+        return False
+    uncommented_body = HTML_COMMENT_RE.sub("", body)
+    return not any(
+        pattern.search(uncommented_body) is not None
+        for pattern in HOTJAR_RUM_BODY_PATTERNS
+    )
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1849,6 +1904,12 @@ class AgentNuclei(
                 if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping hotjar-rum-detect false positive on commented-out code `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
