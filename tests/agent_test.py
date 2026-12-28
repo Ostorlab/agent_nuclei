@@ -4431,6 +4431,31 @@ def testAgentNuclei_whenHotjarRumDetectMatchesActiveSnippet_shouldReport(
             },
             False,
         ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<SCRIPT SRC="https://static.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- <script> h._hjSettings = { hjid: 1932330 }; </script> -->\n"
+                '<SCRIPT SRC="https://static.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<SCRIPT SRC="https://script.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
     ],
     ids=[
         "different-template-id",
@@ -4448,6 +4473,9 @@ def testAgentNuclei_whenHotjarRumDetectMatchesActiveSnippet_shouldReport(
         "unclosed-comment",
         "legacy-script-comment-wrapped-active-marker",
         "uppercase-legacy-script-comment-wrapped-active-marker",
+        "uppercase-active-script-src",
+        "uppercase-active-script-src-with-commented-example",
+        "uppercase-active-script-domain-src",
     ],
 )
 def testIsHotjarRumDetectCommentedOutFp_whenConservativeBranches_returnsExpected(

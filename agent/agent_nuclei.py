@@ -455,8 +455,14 @@ _HTML_RAW_TEXT_CLOSING_TAG_RES = {
 HOTJAR_RUM_BODY_PATTERNS = (
     re.compile(r"h\._hjSettings\s*=\s*\{\s*hjid\s*:"),
     re.compile(r"_hjSettings\s*=\s*\{\s*hjid\s*:"),
-    re.compile(r"<script[^>]*src=['\"][^'\"]*static\.hotjar\.com[^'\"]*['\"]"),
-    re.compile(r"<script[^>]*src=['\"][^'\"]*script\.hotjar\.com[^'\"]*['\"]"),
+    re.compile(
+        r"<script[^>]*src=['\"][^'\"]*static\.hotjar\.com[^'\"]*['\"]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"<script[^>]*src=['\"][^'\"]*script\.hotjar\.com[^'\"]*['\"]",
+        re.IGNORECASE,
+    ),
     re.compile(r"window\.hj\s*=\s*window\.hj\s*\|\|"),
     re.compile(r"\(function\s*\([^)]*\)\s*\{[^}]*hotjar[^}]*hjid"),
 )
