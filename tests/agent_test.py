@@ -4263,6 +4263,234 @@ def testIsCpanelBackupExcludeIpEchoFp_whenConservativeBranches_returnsExpected(
     )
 
 
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_hotjar_rum_commented_out_fp.json",
+)
+def testAgentNuclei_whenHotjarRumDetectMatchesCommentedOutSnippet_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `hotjar-rum-detect` template matches Hotjar tracking-code markers inside
+    HTML comments too. An admin-template page's commented-out example snippet is not executed
+    by the browser and does not mean the site runs Hotjar RUM, so the finding must not be
+    reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_hotjar_rum.json",
+)
+def testAgentNuclei_whenHotjarRumDetectMatchesActiveSnippet_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An active, uncommented Hotjar tracking snippet must still be reported: the suppression
+    only covers a response whose Hotjar markers are all inside HTML comments."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "Hotjar RUM - Detect"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\n\r\n"
+                "<!-- <script> h._hjSettings = { hjid: 1932330 };</script> -->",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<html><body>hello</body></html>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- <script> h._hjSettings = { hjid: 1932330 }; </script> -->",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<!-- <script src="https://static.hotjar.com/c/hotjar-1.js"></script> -->',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- <script> h._hjSettings = { hjid: 1932330 }; </script> -->\n"
+                "<script> h._hjSettings = { hjid: 1234567 }; </script>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- <script> window.hj = window.hj || []; </script> -->",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<script> window.hj = window.hj || []; </script>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- unclosed comment h._hjSettings = { hjid: 1932330 }",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<script><!-- (function() { h._hjSettings = { hjid: 1932330 }; "
+                "})(); //--></script>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<SCRIPT><!-- window.hj = window.hj || []; //--></SCRIPT>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<SCRIPT SRC="https://static.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<!-- <script> h._hjSettings = { hjid: 1932330 }; </script> -->\n"
+                '<SCRIPT SRC="https://static.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HOTJAR_RUM_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<SCRIPT SRC="https://script.hotjar.com/c/hotjar-1.js"></SCRIPT>',
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "missing-header-separator",
+        "empty-body",
+        "no-hotjar-marker",
+        "commented-settings-marker",
+        "commented-script-src",
+        "commented-and-active-marker",
+        "commented-window-hj",
+        "active-window-hj",
+        "unclosed-comment",
+        "legacy-script-comment-wrapped-active-marker",
+        "uppercase-legacy-script-comment-wrapped-active-marker",
+        "uppercase-active-script-src",
+        "uppercase-active-script-src-with-commented-example",
+        "uppercase-active-script-domain-src",
+    ],
+)
+def testIsHotjarRumDetectCommentedOutFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a hotjar-rum-detect event whose Hotjar marker is present
+    solely inside HTML comments outside raw-text script/style elements; another template,
+    missing/empty/non-string response, malformed response, body without a Hotjar marker,
+    active or legacy-script-comment-wrapped marker or unclosed comment must stay reportable."""
+    assert (
+        agent_nuclei._is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict)
+        is expected
+    )
+
+
 def testFindingSummary_whenUnnamedMatch_showsContextWithoutUrlSecrets() -> None:
     summary = agent_nuclei._finding_summary(
         {

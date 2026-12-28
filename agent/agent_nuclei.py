@@ -437,6 +437,36 @@ ROBOTS_TXT_ENDPOINT_TEMPLATE_ID = "robots-txt-endpoint"
 # finding reported.
 CPANEL_BACKUP_EXCLUDE_TEMPLATE_ID = "cpanel-backup-exclude-exposure"
 
+# The upstream hotjar-rum-detect template reports any 200 or 400 response whose body contains a
+# Hotjar tracking-code marker, including markers inside HTML comments. Admin-template pages ship
+# commented-out example snippets (e.g. `<!-- Hotjar Tracking Code for ... -->`) that browsers do
+# not execute, so a response whose only Hotjar markers are inside HTML comments is not running
+# Hotjar RUM and the finding is a false positive. The suppression removes comments outside
+# `<script>`/`<style>` raw-text elements and keeps the finding reported when any Hotjar marker
+# remains outside a comment (including legacy-wrapped `<!-- ... -->` code inside a script);
+# missing, empty or non-string responses remain reported.
+HOTJAR_RUM_DETECT_TEMPLATE_ID = "hotjar-rum-detect"
+_HTML_RAW_TEXT_ELEMENTS = frozenset({"script", "style"})
+_HTML_TAG_NAME_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:-]*)")
+_HTML_RAW_TEXT_CLOSING_TAG_RES = {
+    element: re.compile(rf"</{element}(?=[\s/>])", re.IGNORECASE)
+    for element in _HTML_RAW_TEXT_ELEMENTS
+}
+HOTJAR_RUM_BODY_PATTERNS = (
+    re.compile(r"h\._hjSettings\s*=\s*\{\s*hjid\s*:"),
+    re.compile(r"_hjSettings\s*=\s*\{\s*hjid\s*:"),
+    re.compile(
+        r"<script[^>]*src=['\"][^'\"]*static\.hotjar\.com[^'\"]*['\"]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"<script[^>]*src=['\"][^'\"]*script\.hotjar\.com[^'\"]*['\"]",
+        re.IGNORECASE,
+    ),
+    re.compile(r"window\.hj\s*=\s*window\.hj\s*\|\|"),
+    re.compile(r"\(function\s*\([^)]*\)\s*\{[^}]*hotjar[^}]*hjid"),
+)
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
@@ -1472,6 +1502,125 @@ def _is_cpanel_backup_exclude_ip_echo_fp(
     return True
 
 
+def _find_html_tag_end(html: str, tag_start: int) -> int | None:
+    """Return the index just past the ``>`` closing the tag starting at ``tag_start``."""
+    quote: str | None = None
+    index = tag_start + 1
+    while index < len(html):
+        char = html[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return index + 1
+        index += 1
+    return None
+
+
+def _find_html_raw_text_end(html: str, element: str, content_start: int) -> int | None:
+    """Return the index just past a raw-text element's closing tag, if present."""
+    closing_tag = _HTML_RAW_TEXT_CLOSING_TAG_RES[element].search(html, content_start)
+    if closing_tag is None:
+        return None
+    return _find_html_tag_end(html, closing_tag.start())
+
+
+def _strip_html_comments(html: str) -> str:
+    """Strip HTML comments outside raw-text ``<script>``/``<style>`` elements.
+
+    Browsers treat ``<!-- ... -->`` as a comment only in normal markup. Inside
+    ``<script>`` and ``<style>`` raw-text elements the sequence is literal content,
+    and legacy wrappers such as ``<script><!-- ... --></script>`` are still executed.
+    Keeping raw-text elements intact ensures an active marker inside one is not
+    mistaken for commented-out code. An unclosed comment is preserved as-is rather
+    than discarding the rest of the document.
+
+    Args:
+        html: Response body to strip comments from.
+
+    Returns:
+        The body with HTML comments outside raw-text elements removed.
+    """
+    parts: list[str] = []
+    index = 0
+    length = len(html)
+    while index < length:
+        tag_start = html.find("<", index)
+        if tag_start == -1:
+            parts.append(html[index:])
+            break
+        parts.append(html[index:tag_start])
+        if html.startswith("<!--", tag_start):
+            comment_end = html.find("-->", tag_start + 4)
+            if comment_end == -1:
+                parts.append(html[tag_start:])
+                break
+            index = comment_end + 3
+            continue
+        tag_match = _HTML_TAG_NAME_RE.match(html, tag_start)
+        if tag_match is None:
+            parts.append("<")
+            index = tag_start + 1
+            continue
+        is_closing_tag = tag_match.group(1) == "/"
+        element = tag_match.group(2).lower()
+        tag_end = _find_html_tag_end(html, tag_start)
+        if tag_end is None:
+            parts.append(html[tag_start:])
+            break
+        if not is_closing_tag and element in _HTML_RAW_TEXT_ELEMENTS:
+            raw_text_end = _find_html_raw_text_end(html, element, tag_end)
+            if raw_text_end is None:
+                parts.append(html[tag_start:])
+                break
+            parts.append(html[tag_start:raw_text_end])
+            index = raw_text_end
+            continue
+        parts.append(html[tag_start:tag_end])
+        index = tag_end
+    return "".join(parts)
+
+
+def _is_hotjar_rum_detect_commented_out_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a hotjar-rum-detect finding matched only commented-out code.
+
+    The upstream hotjar-rum-detect template reports any 200 or 400 response whose body
+    contains a Hotjar tracking-code marker, including markers inside HTML comments. Admin
+    template pages ship commented-out example snippets that browsers do not execute, so a
+    response whose only Hotjar markers are inside HTML comments is not running Hotjar RUM.
+    The finding is suppressed only when the body carries a Hotjar marker and none outside an
+    HTML comment; a marker present in active markup, including legacy-comment-wrapped code
+    inside a ``<script>`` raw-text element, keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a hotjar-rum-detect false positive on commented-out code.
+    """
+    if nuclei_data_dict.get("template-id") != HOTJAR_RUM_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    _, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        return False
+    if not any(
+        pattern.search(body) is not None for pattern in HOTJAR_RUM_BODY_PATTERNS
+    ):
+        return False
+    uncommented_body = _strip_html_comments(body)
+    return not any(
+        pattern.search(uncommented_body) is not None
+        for pattern in HOTJAR_RUM_BODY_PATTERNS
+    )
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -1849,6 +1998,12 @@ class AgentNuclei(
                 if _is_cpanel_backup_exclude_ip_echo_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping cpanel-backup-exclude-exposure false positive on IP echo `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if _is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping hotjar-rum-detect false positive on commented-out code `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
