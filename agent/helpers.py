@@ -170,10 +170,25 @@ def _is_about_scanned_host(matched_at: str, host: str, result_type: str | None) 
         return False
     # The query is ignored: a redirect to a login page often carries the URL of the scanned host in it.
     path = _split_url(matched_at).path
-    return (
-        re.search(rf"(?<![\w-]){re.escape(host_domain)}(?![\w-])", path, re.IGNORECASE)
-        is not None
-    )
+    # A dot followed by a label means a longer domain, like `example.com.au` for `example.com`.
+    pattern = rf"(?<![\w-]){re.escape(host_domain)}(?![\w-]|\.\w)"
+    return re.search(pattern, path, re.IGNORECASE) is not None
+
+
+def _mask_random_labels(name: str, host: str) -> str:
+    """Replace the random values of a DNS name by the nuclei placeholder, the labels of the host are kept.
+
+    Args:
+        name: The requested DNS name.
+        host: The nuclei `host` value.
+
+    Returns:
+        - The name, the same at each scan.
+    """
+    hostname = (_split_url(host).hostname or "").rstrip(".")
+    suffix = re.search(rf"{re.escape(hostname)}\.?$", name, re.IGNORECASE)
+    end = len(name) if suffix is None else suffix.start()
+    return RANDSTR_PATTERN.sub(RANDSTR_PLACEHOLDER, name[:end]) + name[end:]
 
 
 def _build_host_asset(
@@ -216,10 +231,7 @@ def build_result_location(
     requested = matched_at
     if result_type == "dns":
         # A random name must not change the identity of the finding at each scan.
-        prefix = matched_at.removesuffix(host)
-        requested = (
-            RANDSTR_PATTERN.sub(RANDSTR_PLACEHOLDER, prefix) + matched_at[len(prefix) :]
-        )
+        requested = _mask_random_labels(matched_at, host)
     return agent_report_vulnerability_mixin.VulnerabilityLocation(
         asset=host_asset, metadata=[_build_url_metadata(requested)]
     )

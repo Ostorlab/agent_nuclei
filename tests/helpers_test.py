@@ -246,6 +246,7 @@ def testBuildResultLocation_whenDnsRecordOfHost_returnsHostWithRecordAsUrl(
             "careers.example.com",
         ),
         ("https://rdap.example.org/domain/EXAMPLE.COM", "example.com"),
+        ("https://rdap.example.org/domain/example.com.", "example.com"),
     ],
 )
 def testBuildResultLocation_whenHttpLookupAtThirdParty_returnsHostWithoutThirdPartyPort(
@@ -317,6 +318,12 @@ def testBuildResultLocation_whenDnsRecordOfIp_returnsIpAsset(
             "example.com",
             "http",
             id="longer_domain_in_path",
+        ),
+        pytest.param(
+            "https://rdap.example.org/domain/example.com.au",
+            "example.com",
+            "http",
+            id="domain_with_longer_suffix_in_path",
         ),
         pytest.param(
             "https://rdap.example.org/ip/203.0.113.10",
@@ -394,13 +401,27 @@ def testComputeDna_whenDnsNameIsRandom_returnsSameDnaAtEachScan() -> None:
     )
 
 
-def testBuildResultLocation_whenHostHasLongLabel_keepsLabelInUrl() -> None:
-    host = "abcdefghijklmnopqrstuvwxyz1.example.com"
+@pytest.mark.parametrize(
+    "host",
+    [
+        "abcdefghijklmnopqrstuvwxyz1.example.com",
+        "https://abcdefghijklmnopqrstuvwxyz1.example.com",
+        "https://abcdefghijklmnopqrstuvwxyz1.example.com:8443/login",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ1.example.com",
+        "abcdefghijklmnopqrstuvwxyz1.example.com.",
+    ],
+)
+def testBuildResultLocation_whenHostHasLongLabel_masksOnlyTheRandomLabel(
+    host: str,
+) -> None:
+    domain = "abcdefghijklmnopqrstuvwxyz1.example.com"
 
-    vuln_location = helpers.build_result_location(f"_dmarc.{host}", host, "dns")
+    vuln_location = helpers.build_result_location(
+        f"3Rand0mNameAbCdEfGhIjKlMnOp.{domain}", host, "dns"
+    )
 
     assert vuln_location is not None
-    assert vuln_location.metadata[0].value == f"_dmarc.{host}"
+    assert vuln_location.metadata[0].value == f"{{{{randstr}}}}.{domain}"
 
 
 def testComputeDna_whenVulnerabilityTitleAndDomainName_returnsDna() -> None:
