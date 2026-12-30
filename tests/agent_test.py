@@ -348,6 +348,54 @@ def testAgentNuclei_whenDomainScanned_emitsExactDomainWhereVulnWasFound(
     ]
 
 
+@mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_wildcard_dns.json")
+def testAgentNuclei_whenDnsTestNameMatched_emitsFindingOnScannedDomain(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_mock: list[message.Message],
+    scan_message_domain: message.Message,
+    mocker: plugin.MockerFixture,
+) -> None:
+    mocker.patch("subprocess.run", return_value=None)
+
+    nuclei_agent_no_url_scope.process(scan_message_domain)
+
+    assert agent_mock[0].data["vulnerability_location"] == {
+        "domain_name": {"name": "shop.example.com"},
+        "metadata": [
+            {"type": "URL", "value": "{{randstr}}-{{randstr}}.shop.example.com"}
+        ],
+    }
+    assert "3Rand0mNameAbCdEfGhIjKlMnOp" not in agent_mock[0].data["dna"]
+    assert (
+        "3Rand0mNameAbCdEfGhIjKlMnOp-3Rand0mNameAbCdEfGhIjKlMnOp.shop.example.com"
+        in agent_mock[0].data["technical_detail"]
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_azure_domain_tenant.json"
+)
+def testAgentNuclei_whenDomainLookedUpAtThirdParty_emitsFindingOnScannedDomain(
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    agent_mock: list[message.Message],
+    scan_message_domain: message.Message,
+    mocker: plugin.MockerFixture,
+) -> None:
+    mocker.patch("subprocess.run", return_value=None)
+
+    nuclei_agent_no_url_scope.process(scan_message_domain)
+
+    assert agent_mock[0].data["vulnerability_location"] == {
+        "domain_name": {"name": "careers.example.com"},
+        "metadata": [
+            {
+                "type": "URL",
+                "value": "https://login.microsoftonline.com:443/example.com/v2.0/.well-known/openid-configuration",
+            }
+        ],
+    }
+
+
 @mock.patch("agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_ip.json")
 def testAgentNuclei_whenIpScanned_emitsExactIpWhereVulnWasFound(
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,

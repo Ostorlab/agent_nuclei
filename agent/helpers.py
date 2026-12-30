@@ -4,6 +4,7 @@ import concurrent.futures
 import ipaddress
 import json
 import logging
+import re
 from typing import Any, cast
 from urllib import parse
 
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 REACHABILITY_TIMEOUT_SECONDS = 5
 REACHABILITY_MAX_WORKERS = 16
 HTTP_SCHEMES = ("http://", "https://")
+
+# Value of the nuclei `{{randstr}}` placeholder: a KSUID, new at each run.
+RANDSTR_PLACEHOLDER = "{{randstr}}"
+RANDSTR_PATTERN = re.compile(r"\b[0-9A-Za-z]{27}\b")
 
 # Reachability probes intentionally skip certificate verification, nuclei does the same.
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -89,6 +94,18 @@ def _build_ip_vuln_location(
     )
 
 
+def _build_url_metadata(
+    url: str,
+) -> agent_report_vulnerability_mixin.VulnerabilityLocationMetadata:
+    """Build the URL metadata of a location, without the query and the fragment."""
+    target = parse.urlparse(url)
+    full_url = parse.urlunparse((target.scheme, target.netloc, target.path, "", "", ""))
+    return agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
+        metadata_type=agent_report_vulnerability_mixin.MetadataType.URL,
+        value=full_url,
+    )
+
+
 def build_vuln_location(
     matched_at: str,
 ) -> agent_report_vulnerability_mixin.VulnerabilityLocation | None:
@@ -111,13 +128,7 @@ def build_vuln_location(
         return ip_location
 
     target = parse.urlparse(matched_at)
-    full_url = parse.urlunparse((target.scheme, target.netloc, target.path, "", "", ""))
-    metadata = [
-        agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
-            metadata_type=agent_report_vulnerability_mixin.MetadataType.URL,
-            value=full_url,
-        )
-    ]
+    metadata = [_build_url_metadata(matched_at)]
     if target.port is not None:
         metadata.append(
             agent_report_vulnerability_mixin.VulnerabilityLocationMetadata(
@@ -128,6 +139,89 @@ def build_vuln_location(
     asset = domain_asset.DomainName(name=prepare_domain_asset(matched_at))
     return agent_report_vulnerability_mixin.VulnerabilityLocation(
         asset=asset, metadata=metadata
+    )
+
+
+def _get_main_domain(value: str) -> str | None:
+    """Return the registered domain of a URL or host, None for an IP or an unknown TLD."""
+    return tld.get_fld(value, fix_protocol=True, fail_silently=True)
+
+
+def _is_about_scanned_host(matched_at: str, host: str, result_type: str | None) -> bool:
+    """Tell whether a result describes the scanned host and not the server that answered.
+
+    It is the case of a DNS query, and of an HTTP lookup of the main domain of the host at a third party.
+
+    Args:
+        matched_at: The nuclei `matched-at` value.
+        host: The nuclei `host` value.
+        result_type: The nuclei `type` value.
+
+    Returns:
+        - True if the finding belongs to the scanned host.
+    """
+    if result_type == "dns":
+        return True
+    if result_type != "http":
+        return False
+    host_domain = _get_main_domain(host)
+    matched_domain = _get_main_domain(matched_at)
+    if host_domain is None or matched_domain is None or host_domain == matched_domain:
+        return False
+    # The query is ignored: a redirect to a login page often carries the URL of the scanned host in it.
+    path = _split_url(matched_at).path
+    return (
+        re.search(rf"(?<![\w-]){re.escape(host_domain)}(?![\w-])", path, re.IGNORECASE)
+        is not None
+    )
+
+
+def _build_host_asset(
+    host: str,
+) -> domain_asset.DomainName | ipv4_asset.IPv4 | ipv6_asset.IPv6 | None:
+    """Build the asset of the nuclei `host` value, None when it is neither an IP nor a domain with a known TLD."""
+    ip_location = _build_ip_vuln_location(host)
+    if ip_location is not None:
+        return cast(ipv4_asset.IPv4 | ipv6_asset.IPv6, ip_location.asset)
+    if _get_main_domain(host) is None:
+        return None
+    return domain_asset.DomainName(name=prepare_domain_asset(host))
+
+
+def build_result_location(
+    matched_at: str, host: str | None, result_type: str | None
+) -> agent_report_vulnerability_mixin.VulnerabilityLocation | None:
+    """Build the location of a nuclei result.
+
+    A result about the scanned host is located on `host`, with the requested URL as metadata. Any other result is
+    located on `matched-at`.
+
+    Args:
+        matched_at: The nuclei `matched-at` value.
+        host: The nuclei `host` value.
+        result_type: The nuclei `type` value.
+
+    Returns:
+        - VulnerabilityLocation, or None when `matched_at` is absent.
+    """
+    location = build_vuln_location(matched_at)
+    if location is None or host is None or host == "":
+        return location
+    if _is_about_scanned_host(matched_at, host, result_type) is False:
+        return location
+    host_asset = _build_host_asset(host)
+    if host_asset is None or host_asset == location.asset:
+        return location
+
+    requested = matched_at
+    if result_type == "dns":
+        # A random name must not change the identity of the finding at each scan.
+        prefix = matched_at.removesuffix(host)
+        requested = (
+            RANDSTR_PATTERN.sub(RANDSTR_PLACEHOLDER, prefix) + matched_at[len(prefix) :]
+        )
+    return agent_report_vulnerability_mixin.VulnerabilityLocation(
+        asset=host_asset, metadata=[_build_url_metadata(requested)]
     )
 
 
