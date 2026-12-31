@@ -2277,6 +2277,15 @@ def testAgentNuclei_whenWeakCspMatchesCloudflareChallengePage_shouldNotReport(
         (
             {
                 "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: cloudflare\r\n"
+                "Cf-Mitigated: challenge\r\n"
+                "Content-Security-Policy: script-src 'unsafe-inline'\r\n\r\nOK",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
                 "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
                 "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
             },
@@ -2353,6 +2362,7 @@ def testAgentNuclei_whenWeakCspMatchesCloudflareChallengePage_shouldNotReport(
     ],
     ids=[
         "cf-mitigated-challenge",
+        "successful-response-with-cf-mitigated",
         "redirect-challenge-stub",
         "just-a-moment-challenge",
         "different-template-id",
@@ -2370,8 +2380,8 @@ def testIsWeakCspCloudflareChallengeFp_whenConservativeBranches_returnsExpected(
     nuclei_data_dict: dict[str, Any], expected: bool
 ) -> None:
     """Only a Cloudflare challenge page suppresses the finding; another template, malformed or
-    non-403 responses, a non-Cloudflare server and a genuine Cloudflare-fronted application page
-    must stay reportable."""
+    non-error responses, a non-Cloudflare server and a genuine Cloudflare-fronted application
+    page must stay reportable."""
     assert (
         agent_nuclei._is_weak_csp_cloudflare_challenge_fp(nuclei_data_dict) is expected
     )
