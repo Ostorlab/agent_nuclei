@@ -2243,6 +2243,142 @@ def testAgentNuclei_whenWeakCspFlagsOnlySubdomainWildcardInDefaultSrc_shouldNotR
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_weak_csp_cloudflare_fp.json",
+)
+def testAgentNuclei_whenWeakCspMatchesCloudflareChallengePage_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `weak-csp-detect` template evaluates the CSP header of the first response it
+    gets. A Cloudflare 403 challenge page carries Cloudflare's shared edge CSP policy, not the
+    application's, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n"
+                "Cf-Mitigated: challenge\r\n\r\nBlocked",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
+                "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
+                "<html><title>Just a moment...</title></html>",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": "csp-script-src-wildcard",
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
+                "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
+            },
+            False,
+        ),
+        ({"template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID}, False),
+        (
+            {"template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID, "response": ""},
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: cloudflare\r\n"
+                "Content-Security-Policy: script-src 'unsafe-inline'\r\n\r\n"
+                "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: nginx\r\n\r\n"
+                "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
+                "<html><body>Forbidden</body></html>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.WEAK_CSP_DETECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 403 Forbidden\r\n\r\n"
+                "Redirecting to #4c18f748d76749d681ab6805e0499b4c",
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "cf-mitigated-challenge",
+        "redirect-challenge-stub",
+        "just-a-moment-challenge",
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "non-403-application-response",
+        "non-cloudflare-server",
+        "cloudflare-app-error-page",
+        "missing-header-separator",
+        "missing-server-header",
+    ],
+)
+def testIsWeakCspCloudflareChallengeFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """Only a Cloudflare challenge page suppresses the finding; another template, malformed or
+    non-403 responses, a non-Cloudflare server and a genuine Cloudflare-fronted application page
+    must stay reportable."""
+    assert (
+        agent_nuclei._is_weak_csp_cloudflare_challenge_fp(nuclei_data_dict) is expected
+    )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_csp_script_src_subdomain_fp.json",
 )
 def testAgentNuclei_whenCspScriptSrcWildcardMatchesOnlySubdomainWildcard_shouldNotReport(
