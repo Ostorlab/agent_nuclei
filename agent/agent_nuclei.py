@@ -238,6 +238,23 @@ S3_DETECT_TEMPLATE_ID = "s3-detect"
 WEAK_CSP_DETECT_TEMPLATE_ID = "weak-csp-detect"
 WEAK_CSP_UNSAFE_MATCHERS = {"unsafe-script-src", "unsafe-default-src"}
 
+# A Cloudflare challenge/error page is shared edge infrastructure, not the scanned application.
+# The weak-csp-detect template evaluates the Content-Security-Policy header on that error page and
+# attributes Cloudflare's policy to the customer origin. A response is recognized as a Cloudflare
+# challenge page only when Cloudflare identifies itself in the `Server` header on an error response
+# and either the `Cf-Mitigated` header marks a challenge or the 403 body is a known challenge
+# interstitial (`Redirecting to #<id>` or the "Just a moment..." / "Attention Required!" page). A
+# weak policy on a genuine application response keeps its finding reported.
+CLOUDFLARE_SERVER_HEADER_VALUE = "cloudflare"
+CLOUDFLARE_MITIGATED_HEADER = "cf-mitigated"
+CLOUDFLARE_CHALLENGE_BODY_RE = re.compile(
+    r"redirecting to #[0-9a-f]{32}", re.IGNORECASE
+)
+CLOUDFLARE_CHALLENGE_BODY_MARKERS = (
+    "just a moment...",
+    "attention required! | cloudflare",
+)
+
 # The upstream csp-script-src-wildcard template's regex matches any `*` inside the `script-src`
 # directive, including subdomain-scoped wildcards (`*.arkoselabs.com`) and port wildcards
 # (`127.0.0.1:*`) that do not let scripts load from any origin. A finding whose script-src
@@ -717,6 +734,66 @@ def _is_csp_script_src_subdomain_wildcard_fp(nuclei_data_dict: dict[str, Any]) -
     if len(sources) == 0:
         return False
     return not any(_csp_source_host(source) == "*" for source in sources)
+
+
+def _is_cloudflare_challenge_response(response: str) -> bool:
+    """Tell whether a raw HTTP response is a Cloudflare challenge/error page.
+
+    Cloudflare serves its bot challenge from its shared edge with a `Server: cloudflare` header;
+    the page is Cloudflare infrastructure rather than the scanned application. The `Cf-Mitigated`
+    challenge header identifies it on an error response, and a 403 body carrying a known
+    Cloudflare challenge interstitial (such as the `Redirecting to #<id>` stub) identifies older
+    challenge responses. A successful response keeps its finding reported.
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        True when the response is a Cloudflare challenge page.
+    """
+    server = _extract_header_value(response, "server")
+    if server is None or server.lower() != CLOUDFLARE_SERVER_HEADER_VALUE:
+        return False
+    status_code = _extract_status_code(response)
+    if status_code is None or status_code < 400:
+        return False
+    mitigated = _extract_header_value(response, CLOUDFLARE_MITIGATED_HEADER)
+    if mitigated is not None and "challenge" in mitigated.lower():
+        return True
+    if status_code != 403:
+        return False
+    _, separator, body = response.partition("\r\n\r\n")
+    if separator == "":
+        return False
+    if CLOUDFLARE_CHALLENGE_BODY_RE.search(body) is not None:
+        return True
+    lowered_body = body.lower()
+    return any(marker in lowered_body for marker in CLOUDFLARE_CHALLENGE_BODY_MARKERS)
+
+
+def _is_weak_csp_cloudflare_challenge_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a weak-csp-detect finding was read from a Cloudflare challenge page.
+
+    The upstream weak-csp-detect template evaluates the CSP header of the first response it gets.
+    When a host sits behind Cloudflare's bot challenge, the response is Cloudflare's own 403
+    challenge page whose CSP policy is shared edge infrastructure, not the application's policy.
+    Such a finding is a false positive and is suppressed only when the response is a Cloudflare
+    challenge page; a weak policy on an application response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a weak-csp-detect false positive on a Cloudflare challenge page.
+    """
+    if nuclei_data_dict.get("template-id") != WEAK_CSP_DETECT_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    return _is_cloudflare_challenge_response(response)
 
 
 def _is_weak_csp_subdomain_wildcard_fp(nuclei_data_dict: dict[str, Any]) -> bool:
@@ -1871,6 +1948,12 @@ class AgentNuclei(
                     logger.info(
                         "Skipping weak-csp-detect subdomain wildcard false positive template `%s`.",
                         nuclei_data_dict.get("template-id"),
+                    )
+                    continue
+                if _is_weak_csp_cloudflare_challenge_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping weak-csp-detect false positive on Cloudflare challenge page `%s`.",
+                        nuclei_data_dict.get("matched-at"),
                     )
                     continue
                 if _is_self_signed_ssl_bare_ip_fp(nuclei_data_dict) is True:
