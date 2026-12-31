@@ -212,6 +212,218 @@ def testBuildVulnLocation_whenDomainSuffixUnknownWithPort_returnsDomainNameWitho
     }
 
 
+@pytest.mark.parametrize(
+    "matched_at, host",
+    [
+        ("_caldav._tcp.example.com", "example.com"),
+        ("selector1._domainkey.example.com", "example.com"),
+        ("_dmarc.shop.example.com", "shop.example.com"),
+        ("_dmarc.example.com", "https://example.com"),
+        ("ns.6.109.86.99.in-addr.arpa", "6.109.86.99.in-addr.arpa"),
+    ],
+)
+def testBuildResultLocation_whenDnsRecordOfHost_returnsHostWithRecordAsUrl(
+    matched_at: str, host: str
+) -> None:
+    vuln_location = helpers.build_result_location(matched_at, host, "dns")
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "domain_name": {"name": host.removeprefix("https://")},
+        "metadata": [{"type": "URL", "value": matched_at}],
+    }
+
+
+@pytest.mark.parametrize(
+    "matched_at, host",
+    [
+        (
+            "https://rdap.example.org/domain/email.example.com",
+            "email.example.com",
+        ),
+        (
+            "https://login.example.org:443/example.com/v2.0/.well-known/openid-configuration",
+            "careers.example.com",
+        ),
+        ("https://rdap.example.org/domain/EXAMPLE.COM", "example.com"),
+        ("https://rdap.example.org/domain/example.com.", "example.com"),
+    ],
+)
+def testBuildResultLocation_whenHttpLookupAtThirdParty_returnsHostWithoutThirdPartyPort(
+    matched_at: str, host: str
+) -> None:
+    vuln_location = helpers.build_result_location(matched_at, host, "http")
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        "domain_name": {"name": host},
+        "metadata": [{"type": "URL", "value": matched_at}],
+    }
+
+
+@pytest.mark.parametrize(
+    "host, asset",
+    [
+        (
+            "203.0.113.10",
+            {"ipv4": {"host": "203.0.113.10", "version": 4, "mask": "32"}},
+        ),
+        (
+            "203.0.113.10:80",
+            {"ipv4": {"host": "203.0.113.10", "version": 4, "mask": "32"}},
+        ),
+        (
+            "2001:db8::1",
+            {"ipv6": {"host": "2001:db8::1", "version": 6, "mask": "128"}},
+        ),
+    ],
+)
+def testBuildResultLocation_whenDnsRecordOfIp_returnsIpAsset(
+    host: str, asset: dict[str, Any]
+) -> None:
+    vuln_location = helpers.build_result_location(
+        "10.113.0.203.in-addr.arpa", host, "dns"
+    )
+
+    assert vuln_location is not None
+    assert vuln_location.to_dict() == {
+        **asset,
+        "metadata": [{"type": "URL", "value": "10.113.0.203.in-addr.arpa"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "matched_at, host, result_type",
+    [
+        pytest.param(
+            "https://login.example.org/oauth2/authorize?redirect_uri=https%3A%2F%2Fshop.example.com",
+            "shop.example.com",
+            "http",
+            id="redirect_with_encoded_host_in_query",
+        ),
+        pytest.param(
+            "https://login.example.org/authorize?redirect_uri=https://shop.example.com/",
+            "shop.example.com",
+            "http",
+            id="redirect_with_host_in_query",
+        ),
+        pytest.param(
+            "https://www.example.com/example.com",
+            "example.com",
+            "http",
+            id="same_main_domain",
+        ),
+        pytest.param(
+            "https://rdap.example.org/domain/myexample.com",
+            "example.com",
+            "http",
+            id="longer_domain_in_path",
+        ),
+        pytest.param(
+            "https://rdap.example.org/domain/example.com.au",
+            "example.com",
+            "http",
+            id="domain_with_longer_suffix_in_path",
+        ),
+        pytest.param(
+            "https://rdap.example.org/ip/203.0.113.10",
+            "203.0.113.10",
+            "http",
+            id="http_ip_host",
+        ),
+        pytest.param(
+            "https://203.0.113.10/example.com",
+            "example.com",
+            "http",
+            id="http_ip_matched_at",
+        ),
+        pytest.param(
+            "example.org:443/example.com",
+            "example.com",
+            "ssl",
+            id="other_type",
+        ),
+        pytest.param("example.com", "example.com", "dns", id="dns_same_name"),
+        pytest.param("203.0.113.10:53", "203.0.113.10", "dns", id="dns_same_ip"),
+        pytest.param("_dmarc.example.com", None, "dns", id="host_missing"),
+        pytest.param("_dmarc.example.com", "", "dns", id="host_empty"),
+        pytest.param("_dmarc.example.com", "https://[bad", "dns", id="host_unparsable"),
+        pytest.param("_dmarc.web.comx", "web.comx", "dns", id="host_unknown_tld"),
+        pytest.param("_dmarc.example.com", "example.com", None, id="type_missing"),
+        pytest.param("", "example.com", "dns", id="matched_at_empty"),
+    ],
+)
+def testBuildResultLocation_whenNotAboutHost_returnsMatchedAtLocation(
+    matched_at: str, host: str | None, result_type: str | None
+) -> None:
+    vuln_location = helpers.build_result_location(matched_at, host, result_type)
+
+    assert vuln_location == helpers.build_vuln_location(matched_at)
+
+
+def testComputeDna_whenDnsRecordsOfSameHost_returnsDifferentDna() -> None:
+    records = [
+        "_caldav._tcp.example.com",
+        "_carddav._tcp.example.com",
+        "selector1._domainkey.example.com",
+        "selector2._domainkey.example.com",
+        "example.com",
+    ]
+
+    dnas = {
+        helpers.compute_dna(
+            "DNS Record", helpers.build_result_location(record, "example.com", "dns")
+        )
+        for record in records
+    }
+
+    assert len(dnas) == len(records)
+
+
+def testComputeDna_whenDnsNameIsRandom_returnsSameDnaAtEachScan() -> None:
+    first_random = "3Rand0mNameAbCdEfGhIjKlMnOp"
+    second_random = "3Rand0mNameQrStUvWxYz012345"
+
+    first_dna, second_dna = [
+        helpers.compute_dna(
+            "Wildcard DNS",
+            helpers.build_result_location(
+                f"{random}-{random}.shop.example.com", "shop.example.com", "dns"
+            ),
+        )
+        for random in (first_random, second_random)
+    ]
+
+    assert first_dna == second_dna
+    assert first_dna == (
+        '{"location": {"domain_name": {"name": "shop.example.com"}, "metadata": [{"type": "URL", '
+        '"value": "{{randstr}}-{{randstr}}.shop.example.com"}]}, "title": "Wildcard DNS"}'
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "abcdefghijklmnopqrstuvwxyz1.example.com",
+        "https://abcdefghijklmnopqrstuvwxyz1.example.com",
+        "https://abcdefghijklmnopqrstuvwxyz1.example.com:8443/login",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ1.example.com",
+        "abcdefghijklmnopqrstuvwxyz1.example.com.",
+    ],
+)
+def testBuildResultLocation_whenHostHasLongLabel_masksOnlyTheRandomLabel(
+    host: str,
+) -> None:
+    domain = "abcdefghijklmnopqrstuvwxyz1.example.com"
+
+    vuln_location = helpers.build_result_location(
+        f"3Rand0mNameAbCdEfGhIjKlMnOp.{domain}", host, "dns"
+    )
+
+    assert vuln_location is not None
+    assert vuln_location.metadata[0].value == f"{{{{randstr}}}}.{domain}"
+
+
 def testComputeDna_whenVulnerabilityTitleAndDomainName_returnsDna() -> None:
     """Ensure that when vulnerability_title and vuln_location is domain name, ComputeDna returns a valid DNA."""
     vulnerability_title = "Vulnerability Title Domain Name"

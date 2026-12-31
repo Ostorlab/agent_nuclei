@@ -2056,7 +2056,11 @@ class AgentNuclei(
                 )
 
                 severity = template_info.get("severity")
-                vuln_location = helpers.build_vuln_location(matched_at)
+                vuln_location = helpers.build_result_location(
+                    matched_at=matched_at,
+                    host=nuclei_data_dict.get("host"),
+                    result_type=nuclei_data_dict.get("type"),
+                )
                 dna = helpers.compute_dna(
                     vulnerability_title=template_info.get("name"),
                     vuln_location=vuln_location,
