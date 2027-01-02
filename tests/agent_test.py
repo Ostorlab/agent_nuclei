@@ -2539,6 +2539,194 @@ def testAgentNuclei_whenCspScriptSrcWildcardResponseMissing_shouldReport(
     mock_report_vulnerability.assert_called_once()
 
 
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_csp_report_only_redirect_fp.json",
+)
+def testAgentNuclei_whenCspReportOnlyMatchesRedirect_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `csp-report-only-only` template flags any response carrying only a
+    Content-Security-Policy-Report-Only header. A 302 redirect has no document content to
+    protect, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_csp_report_only_content.json",
+)
+def testAgentNuclei_whenCspReportOnlyMatchesContentPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A 200 content page that only carries a report-only CSP keeps its finding reported: the
+    suppression only covers redirect responses."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        mock_report_vulnerability.call_args.kwargs["entry"].title
+        == "CSP Report-Only Without Enforcing"
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 302 Found\r\nLocation: /login/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 301 Moved Permanently\r\nlocation: https://example.com/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 303 See Other\r\nLocation: /done\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 308 Permanent Redirect\r\nLocation: /next\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Security-Policy-Report-Only: default-src 'self'\r\n\r\nOK",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nLocation: /somewhere\r\n\r\nOK",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 300 Multiple Choices\r\nLocation: /choice\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 304 Not Modified\r\nLocation: /cached\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 302 Found\r\nServer: nginx\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "HTTP/1.1 302 Found\r\nLocation: \r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "not an http response\r\nLocation: /login/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": "csp-script-src-wildcard",
+                "response": "HTTP/1.1 302 Found\r\nLocation: /login/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {"template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID},
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.CSP_REPORT_ONLY_ONLY_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "302-redirect",
+        "301-redirect-lowercase-location",
+        "303-see-other",
+        "307-temporary-redirect",
+        "308-permanent-redirect",
+        "200-content-page",
+        "200-with-location",
+        "300-multiple-choices",
+        "304-not-modified",
+        "302-missing-location",
+        "302-empty-location",
+        "unparseable-status",
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+    ],
+)
+def testIsCspReportOnlyRedirectFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """Only redirect status responses carrying a Location header suppress the finding; content
+    pages, other 3xx statuses, malformed responses and other templates stay reportable."""
+    assert agent_nuclei._is_csp_report_only_redirect_fp(nuclei_data_dict) is expected
+
+
 @pytest.mark.parametrize(
     "script_policy",
     [
