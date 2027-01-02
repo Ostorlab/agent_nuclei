@@ -4852,13 +4852,13 @@ def testFindingSummary_whenMatcherConfirmed_displaysNameWithoutFallback() -> Non
     "agent.agent_nuclei.OUTPUT_PATH",
     "./tests/result_nuclei_https_to_http_redirect_cross_host_fp.json",
 )
-def testAgentNuclei_whenHttpsToHttpRedirectIsCrossHost_shouldNotReport(
+def testAgentNuclei_whenHttpsToHttpRedirectIsCrossSite_shouldNotReport(
     scan_message: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
     mocker: plugin.MockerFixture,
 ) -> None:
     """The upstream `https-to-http-redirect` template flags any https:// response whose
-    `Location` header points at an http:// URL without comparing hosts. A cross-host redirect
+    `Location` header points at an http:// URL without comparing hosts. A cross-site redirect
     to a different service (here a bare IP answering with a canonical `http://www.example.com/`)
     is not a downgrade of the scanned host's own service, so the finding must not be reported."""
     mocker.patch("subprocess.run", return_value=None)
@@ -5128,13 +5128,13 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
         "malformed-matched-at",
         "no-redirect-destination",
         "https-location",
-        "cross-host-ip-to-domain-location",
+        "cross-site-ip-to-domain-location",
         "same-registrable-domain-location",
         "cross-domain-location",
         "same-host-location",
         "same-host-case-trailing-dot",
         "same-host-different-port",
-        "cross-host-ipv6",
+        "cross-site-ipv6",
         "same-host-ipv6",
         "same-host-noncanonical-ipv6",
         "malformed-location",
@@ -5144,7 +5144,7 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
         "https-meta-refresh",
     ],
 )
-def testIsHttpsToHttpRedirectCrossHostFp_whenConservativeBranches_returnsExpected(
+def testIsHttpsToHttpRedirectCrossSiteFp_whenConservativeBranches_returnsExpected(
     nuclei_data_dict: dict[str, Any], expected: bool
 ) -> None:
     """The predicate suppresses only an https-to-http-redirect event whose http:// redirect
@@ -5152,6 +5152,6 @@ def testIsHttpsToHttpRedirectCrossHostFp_whenConservativeBranches_returnsExpecte
     when either side is an IP address); a different template, missing/unparseable response or
     target, same-site/same-host redirect or non-http location must stay reportable."""
     assert (
-        agent_nuclei._is_https_to_http_redirect_cross_host_fp(nuclei_data_dict)
+        agent_nuclei._is_https_to_http_redirect_cross_site_fp(nuclei_data_dict)
         is expected
     )

@@ -1760,7 +1760,7 @@ def _http_redirect_destination(response: str) -> str | None:
     return match.group("url")
 
 
-def _is_https_to_http_redirect_cross_host_fp(
+def _is_https_to_http_redirect_cross_site_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
     """Tell whether a https-to-http-redirect finding redirects to a different site.
@@ -2196,9 +2196,9 @@ class AgentNuclei(
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
-                if _is_https_to_http_redirect_cross_host_fp(nuclei_data_dict) is True:
+                if _is_https_to_http_redirect_cross_site_fp(nuclei_data_dict) is True:
                     logger.info(
-                        "Skipping https-to-http-redirect false positive on cross-host redirect `%s`.",
+                        "Skipping https-to-http-redirect false positive on cross-site redirect `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
