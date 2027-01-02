@@ -2158,6 +2158,29 @@ def testAgentNuclei_whenNode2ShellBrotliTemplateMatches_shouldNotReport(
 
 
 @mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_cve_2026_105519_fp.json",
+)
+def testAgentNuclei_whenIisPathTraversalTemplateMatchesGeneric400_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `CVE-2026-105519` template only compares status codes across probe paths,
+    including a malformed `(X(A))` cookieless path; a healthy IIS/ASP.NET server that rejects the
+    malformed path with 400 and serves another baseline produces the same delta without any
+    exploit signature, so the finding is a false positive and must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH", "./tests/result_nuclei_php2shell_eol_fp.json"
 )
 def testAgentNuclei_whenPhp2ShellEolBranchTemplateMatches_shouldNotReport(
