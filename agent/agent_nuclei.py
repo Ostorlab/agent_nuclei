@@ -500,6 +500,60 @@ HOTJAR_RUM_BODY_PATTERNS = (
     re.compile(r"\(function\s*\([^)]*\)\s*\{[^}]*hotjar[^}]*hjid"),
 )
 
+# The upstream fingerprinthub-web-fingerprints template runs a large set of case-insensitive
+# word matchers over the response body to fingerprint web technologies. On an opaque binary
+# payload (e.g. a 2.4 MB `application/octet-stream` data file), short markers such as `zoho`
+# match by chance inside the encoded bytes, reporting a technology that is not present. Such a
+# finding is a false positive and is suppressed when the response declares a non-textual binary
+# Content-Type; a response rendered as web content keeps its finding reported.
+FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID = "fingerprinthub-web-fingerprints"
+# Known textual application media types and opaque binary media-type prefixes for the
+# binary-payload guard; unclassified media types default to reported to stay conservative.
+TEXTUAL_APPLICATION_CONTENT_TYPES = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+        "application/x-javascript",
+        "application/ecmascript",
+        "application/xhtml+xml",
+    }
+)
+NON_TEXTUAL_CONTENT_TYPE_PREFIXES = (
+    "image/",
+    "video/",
+    "audio/",
+    "font/",
+    "binary/",
+    "application/vnd.openxmlformats-officedocument.",
+    "application/vnd.oasis.opendocument.",
+    "application/vnd.ms-",
+    "application/font-",
+    "application/x-font-",
+)
+OPAQUE_BINARY_CONTENT_TYPES = frozenset(
+    {
+        "application/octet-stream",
+        "application/pdf",
+        "application/gzip",
+        "application/zip",
+        "application/x-tar",
+        "application/x-gzip",
+        "application/x-bzip",
+        "application/x-bzip2",
+        "application/x-7z-compressed",
+        "application/x-rar-compressed",
+        "application/x-xz",
+        "application/x-compress",
+        "application/zstd",
+        "application/protobuf",
+        "application/x-msdownload",
+        "application/java-archive",
+        "application/vnd.android.package-archive",
+        "application/wasm",
+    }
+)
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
@@ -892,6 +946,49 @@ def _extract_header_value(response: str, header_name: str) -> str | None:
     return None
 
 
+def _normalized_content_type(response: str) -> str | None:
+    """Return the normalized media type of a raw HTTP response.
+
+    Args:
+        response: The raw HTTP response captured by nuclei.
+
+    Returns:
+        The lowercased media type without parameters, or None when the response
+        carries no Content-Type header.
+    """
+    content_type = _extract_header_value(response, "content-type")
+    if content_type is None:
+        return None
+    return content_type.lower().split(";", 1)[0].strip()
+
+
+def _is_opaque_binary_content_type(content_type: str) -> bool:
+    """Tell whether a normalized media type is a non-textual binary payload.
+
+    Known textual types (text/*, JSON/XML/Javascript application types and
+    +json/+xml suffixes, plus the actively rendered image/svg+xml) are kept
+    reportable; unrecognized types also default to reportable to stay
+    conservative.
+
+    Args:
+        content_type: A normalized, lowercased media type without parameters.
+
+    Returns:
+        True when the media type is a known opaque binary type.
+    """
+    if content_type == "image/svg+xml":
+        return False
+    if content_type.startswith("text/"):
+        return False
+    if content_type in TEXTUAL_APPLICATION_CONTENT_TYPES:
+        return False
+    if content_type.endswith(("+json", "+xml")):
+        return False
+    return content_type in OPAQUE_BINARY_CONTENT_TYPES or content_type.startswith(
+        NON_TEXTUAL_CONTENT_TYPE_PREFIXES
+    )
+
+
 def _is_missing_sri_aws_waf_interstitial_fp(nuclei_data_dict: dict[str, Any]) -> bool:
     """Tell whether a missing-SRI finding fired on an AWS WAF CAPTCHA/challenge interstitial.
 
@@ -1281,10 +1378,9 @@ def _is_http_missing_security_headers_static_media_fp(
     response = nuclei_data_dict.get("response")
     if not isinstance(response, str) or response == "":
         return False
-    content_type = _extract_header_value(response, "content-type")
-    if content_type is None:
+    normalized_content_type = _normalized_content_type(response)
+    if normalized_content_type is None:
         return False
-    normalized_content_type = content_type.lower().split(";", 1)[0].strip()
     # SVG is the one media type that is rendered as an active XML document when a
     # browser navigates to it directly, so document-level controls still apply and
     # its missing headers remain a genuine finding.
@@ -1325,10 +1421,7 @@ def _is_http_missing_security_headers_json_fp(
     response = nuclei_data_dict.get("response")
     if not isinstance(response, str) or response == "":
         return False
-    content_type = _extract_header_value(response, "content-type")
-    if content_type is None:
-        return False
-    return content_type.lower().split(";", 1)[0].strip() == JSON_CONTENT_TYPE
+    return _normalized_content_type(response) == JSON_CONTENT_TYPE
 
 
 def _extract_sts_header_values(response: str) -> list[str]:
@@ -1742,6 +1835,39 @@ def _is_hotjar_rum_detect_commented_out_fp(
     )
 
 
+def _is_fingerprinthub_web_fingerprints_binary_payload_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a FingerprintHub finding matched a non-textual binary payload.
+
+    The upstream fingerprinthub-web-fingerprints template runs a large set of case-insensitive
+    word matchers over the response body to fingerprint web technologies. On an opaque binary
+    payload (e.g. an `application/octet-stream` data file), short markers such as `zoho` match by
+    chance inside the encoded bytes, reporting a technology that is not present. The finding is
+    suppressed only when the response declares a non-textual binary Content-Type; an HTML or
+    other textual web response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a fingerprinthub-web-fingerprints false positive on a binary
+        payload.
+    """
+    if (
+        nuclei_data_dict.get("template-id")
+        != FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID
+    ):
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    normalized_content_type = _normalized_content_type(response)
+    if normalized_content_type is None:
+        return False
+    return _is_opaque_binary_content_type(normalized_content_type)
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -2137,6 +2263,17 @@ class AgentNuclei(
                 if _is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping hotjar-rum-detect false positive on commented-out code `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_fingerprinthub_web_fingerprints_binary_payload_fp(
+                        nuclei_data_dict
+                    )
+                    is True
+                ):
+                    logger.info(
+                        "Skipping fingerprinthub-web-fingerprints false positive on binary payload `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue

@@ -5057,3 +5057,317 @@ def testFindingSummary_whenMatcherConfirmed_displaysNameWithoutFallback() -> Non
     )
     assert "- **Matcher**: `example`" in summary
     assert "No named matcher" not in summary
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_fingerprinthub_binary_fp.json",
+)
+def testAgentNuclei_whenFingerprintHubMatchesBinaryPayload_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `fingerprinthub-web-fingerprints` template runs case-insensitive word
+    matchers over the response body. A random marker inside an application/octet-stream binary
+    payload (here `zoho` inside encoded bytes) does not mean the host runs that technology, so
+    the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_fingerprinthub_web.json",
+)
+def testAgentNuclei_whenFingerprintHubMatchesWebPage_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """A FingerprintHub technology match on an HTML web response must still be reported: the
+    suppression only covers non-textual binary payloads."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "FingerprintHub Technology Fingerprint"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/octet-stream\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/html; charset=utf-8\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/json\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/javascript\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/xhtml+xml\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: image/svg+xml\r\n\r\n<svg></svg>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/octet-stream\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/octet-stream; charset=binary\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: APPLICATION/OCTET-STREAM\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.api+json\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/problem+xml\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/graphql\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: binary/octet-stream\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/x-bzip\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/zstd\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/x-compress\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/protobuf\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.ms-excel\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/font-woff\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.ms-fontobject\r\n\r\nbody",
+            },
+            True,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "missing-content-type",
+        "html-response",
+        "json-response",
+        "javascript-response",
+        "xhtml-response",
+        "svg-response",
+        "octet-stream",
+        "octet-stream-with-parameters",
+        "uppercase-octet-stream",
+        "image-png",
+        "application-pdf",
+        "json-suffix",
+        "xml-suffix",
+        "text-css",
+        "unclassified-application-type",
+        "binary-octet-stream",
+        "application-x-bzip",
+        "application-zstd",
+        "application-x-compress",
+        "application-protobuf",
+        "office-openxml",
+        "office-vnd-ms",
+        "application-font-woff",
+        "application-vnd-ms-fontobject",
+    ],
+)
+def testIsFingerprintHubWebFingerprintsBinaryPayloadFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only a fingerprinthub-web-fingerprints event whose response
+    declares a non-textual binary Content-Type; another template, a missing/empty/non-string
+    response, a missing Content-Type or a textual web response must stay reportable."""
+    assert (
+        agent_nuclei._is_fingerprinthub_web_fingerprints_binary_payload_fp(
+            nuclei_data_dict
+        )
+        is expected
+    )
