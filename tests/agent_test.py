@@ -5079,6 +5079,24 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
         (
             {
                 "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://./path",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://./\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
                 "matched-at": "https://app.example.com",
                 "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
                 '<html><head><META HTTP-EQUIV="REFRESH" '
@@ -5138,6 +5156,8 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
         "same-host-ipv6",
         "same-host-noncanonical-ipv6",
         "malformed-location",
+        "dots-only-matched-at",
+        "dots-only-location",
         "cross-domain-meta-refresh",
         "same-registrable-domain-meta-refresh",
         "same-host-meta-refresh",

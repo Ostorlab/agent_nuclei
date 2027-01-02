@@ -1720,7 +1720,7 @@ def _url_hostname(url: str) -> str | None:
 
     Returns:
         The lowercased host without trailing dot (IP literals canonicalized), or None when
-        absent or unparseable.
+        absent, empty after normalization or unparseable.
     """
     candidate = url.strip()
     if "://" not in candidate:
@@ -1732,6 +1732,8 @@ def _url_hostname(url: str) -> str | None:
     if hostname is None or hostname == "":
         return None
     host = hostname.rstrip(".").lower()
+    if host == "":
+        return None
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
