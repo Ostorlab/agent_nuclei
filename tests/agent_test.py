@@ -4873,15 +4873,16 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsCrossHost_shouldNotReport(
 
 @mock.patch(
     "agent.agent_nuclei.OUTPUT_PATH",
-    "./tests/result_nuclei_https_to_http_redirect_same_host.json",
+    "./tests/result_nuclei_https_to_http_redirect_same_site.json",
 )
-def testAgentNuclei_whenHttpsToHttpRedirectIsSameHost_shouldReport(
+def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
     scan_message: message.Message,
     nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
     mocker: plugin.MockerFixture,
 ) -> None:
-    """A same-host https:// to http:// redirect is a genuine downgrade of the scanned host and
-    must still be reported: the suppression only covers a cross-host redirect destination."""
+    """An https:// to http:// redirect within the same registrable domain (`example.com` to
+    `www.example.com`) is a genuine downgrade of the scanned organisation's site and must still
+    be reported: the suppression only covers a different-site redirect destination."""
     mocker.patch("subprocess.run", return_value=None)
     mock_report_vulnerability = mocker.patch(
         "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
@@ -4997,6 +4998,24 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameHost_shouldReport(
         (
             {
                 "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.other.com/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
                 "matched-at": "https://app.example.com",
                 "response": "HTTP/1.1 301 Moved Permanently\r\n"
                 "Location: http://app.example.com/\r\n\r\n",
@@ -5042,6 +5061,15 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameHost_shouldReport(
         (
             {
                 "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://[2001:db8::1]:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://[2001:0db8:0:0:0:0:0:1]/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
                 "matched-at": "https://app.example.com",
                 "response": "HTTP/1.1 301 Moved Permanently\r\n"
                 "Location: http:///path\r\n\r\n",
@@ -5054,9 +5082,19 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameHost_shouldReport(
                 "matched-at": "https://app.example.com",
                 "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
                 '<html><head><META HTTP-EQUIV="REFRESH" '
-                'CONTENT="0; url=http://www.example.com/"></head></html>',
+                'CONTENT="0; url=http://www.other.com/"></head></html>',
             },
             True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<html><head><meta http-equiv="refresh" '
+                'content="0; url=http://www.example.com/"></head></html>',
+            },
+            False,
         ),
         (
             {
@@ -5090,14 +5128,18 @@ def testAgentNuclei_whenHttpsToHttpRedirectIsSameHost_shouldReport(
         "malformed-matched-at",
         "no-redirect-destination",
         "https-location",
-        "cross-host-location",
+        "cross-host-ip-to-domain-location",
+        "same-registrable-domain-location",
+        "cross-domain-location",
         "same-host-location",
         "same-host-case-trailing-dot",
         "same-host-different-port",
         "cross-host-ipv6",
         "same-host-ipv6",
+        "same-host-noncanonical-ipv6",
         "malformed-location",
-        "cross-host-meta-refresh",
+        "cross-domain-meta-refresh",
+        "same-registrable-domain-meta-refresh",
         "same-host-meta-refresh",
         "https-meta-refresh",
     ],
@@ -5106,9 +5148,9 @@ def testIsHttpsToHttpRedirectCrossHostFp_whenConservativeBranches_returnsExpecte
     nuclei_data_dict: dict[str, Any], expected: bool
 ) -> None:
     """The predicate suppresses only an https-to-http-redirect event whose http:// redirect
-    destination resolves to a different host than the scanned target; a different template,
-    missing/unparseable response or target, same-host redirect or non-http location must stay
-    reportable."""
+    destination belongs to a different site (a different registrable domain, or a different host
+    when either side is an IP address); a different template, missing/unparseable response or
+    target, same-site/same-host redirect or non-http location must stay reportable."""
     assert (
         agent_nuclei._is_https_to_http_redirect_cross_host_fp(nuclei_data_dict)
         is expected

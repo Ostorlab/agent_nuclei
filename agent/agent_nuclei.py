@@ -486,11 +486,12 @@ HOTJAR_RUM_BODY_PATTERNS = (
 
 # The upstream https-to-http-redirect template flags any https:// response whose `Location`
 # header (or meta refresh body) points at an `http://` URL, without comparing hosts. A
-# cross-host redirect (e.g. a bare IP answering with Google's canonical
+# cross-site redirect (e.g. a bare IP answering with Google's canonical
 # `Location: http://www.google.com/`) says nothing about the scanned host's own TLS/redirect
 # configuration: the destination is a different service, not a downgrade of the scanned target.
-# The finding is suppressed only when the http:// redirect destination's host differs from the
-# scanned target's host; a same-host http:// redirect keeps its finding reported.
+# The finding is suppressed only when the http:// redirect destination belongs to a different
+# site than the scanned target (a different registrable domain, or a different host when either
+# side is an IP address); a redirect within the same registrable domain keeps its finding reported.
 HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID = "https-to-http-redirect"
 META_REFRESH_HTTP_URL_RE = re.compile(
     r"""<meta[^>]*http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=(?P<url>http://[^"'\s>]+)""",
@@ -1718,7 +1719,8 @@ def _url_hostname(url: str) -> str | None:
         url: An absolute URL with a scheme, e.g. `https://example.com:443/`.
 
     Returns:
-        The lowercased host without trailing dot, or None when absent or unparseable.
+        The lowercased host without trailing dot (IP literals canonicalized), or None when
+        absent or unparseable.
     """
     candidate = url.strip()
     if "://" not in candidate:
@@ -1729,7 +1731,11 @@ def _url_hostname(url: str) -> str | None:
         return None
     if hostname is None or hostname == "":
         return None
-    return hostname.rstrip(".").lower()
+    host = hostname.rstrip(".").lower()
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
 
 
 def _http_redirect_destination(response: str) -> str | None:
@@ -1757,21 +1763,22 @@ def _http_redirect_destination(response: str) -> str | None:
 def _is_https_to_http_redirect_cross_host_fp(
     nuclei_data_dict: dict[str, Any],
 ) -> bool:
-    """Tell whether a https-to-http-redirect finding redirects to a different host.
+    """Tell whether a https-to-http-redirect finding redirects to a different site.
 
     The upstream https-to-http-redirect template matches any https:// response whose `Location`
     header or meta refresh points at an `http://` URL, without comparing hosts. A redirect to a
-    different host (e.g. a bare-IP Google frontend answering with `Location:
+    different site (e.g. a bare-IP Google frontend answering with `Location:
     http://www.google.com/`) is not a downgrade of the scanned host's own service, so the finding
-    is a false positive. The finding is suppressed only when the http:// redirect destination's
-    host differs from the scanned target's host; a same-host http:// redirect or a missing,
-    unparseable response/target keeps its finding reported.
+    is a false positive. The finding is suppressed only when the http:// redirect destination
+    belongs to a different site: a different registrable domain, or a different host when either
+    side is an IP address. A redirect within the same registrable domain (e.g. `example.com` to
+    `www.example.com`) or a missing, unparseable response/target keeps its finding reported.
 
     Args:
         nuclei_data_dict: A single parsed nuclei JSON event.
 
     Returns:
-        True when the finding is a cross-host https-to-http redirect false positive.
+        True when the finding is a cross-site https-to-http redirect false positive.
     """
     if nuclei_data_dict.get("template-id") != HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID:
         return False
@@ -1790,6 +1797,10 @@ def _is_https_to_http_redirect_cross_host_fp(
     destination_host = _url_hostname(destination)
     if destination_host is None:
         return False
+    target_domain = helpers._get_main_domain(target_host)
+    destination_domain = helpers._get_main_domain(destination_host)
+    if target_domain is not None and destination_domain is not None:
+        return target_domain != destination_domain
     return destination_host != target_host
 
 
