@@ -5013,6 +5013,109 @@ def testAgentNuclei_whenFingerprintHubMatchesWebPage_shouldReport(
             },
             True,
         ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.api+json\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/problem+xml\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/graphql\r\n\r\nbody",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: binary/octet-stream\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/x-bzip\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: application/zstd\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/x-compress\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/protobuf\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.ms-excel\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/font-woff\r\n\r\nbody",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID,
+                "response": "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.ms-fontobject\r\n\r\nbody",
+            },
+            True,
+        ),
     ],
     ids=[
         "different-template-id",
@@ -5030,6 +5133,19 @@ def testAgentNuclei_whenFingerprintHubMatchesWebPage_shouldReport(
         "uppercase-octet-stream",
         "image-png",
         "application-pdf",
+        "json-suffix",
+        "xml-suffix",
+        "text-css",
+        "unclassified-application-type",
+        "binary-octet-stream",
+        "application-x-bzip",
+        "application-zstd",
+        "application-x-compress",
+        "application-protobuf",
+        "office-openxml",
+        "office-vnd-ms",
+        "application-font-woff",
+        "application-vnd-ms-fontobject",
     ],
 )
 def testIsFingerprintHubWebFingerprintsBinaryPayloadFp_whenConservativeBranches_returnsExpected(
