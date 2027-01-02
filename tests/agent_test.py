@@ -5371,3 +5371,332 @@ def testIsFingerprintHubWebFingerprintsBinaryPayloadFp_whenConservativeBranches_
         )
         is expected
     )
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_https_to_http_redirect_cross_host_fp.json",
+)
+def testAgentNuclei_whenHttpsToHttpRedirectIsCrossSite_shouldNotReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """The upstream `https-to-http-redirect` template flags any https:// response whose
+    `Location` header points at an http:// URL without comparing hosts. A cross-site redirect
+    to a different service (here a bare IP answering with a canonical `http://www.example.com/`)
+    is not a downgrade of the scanned host's own service, so the finding must not be reported."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_not_called()
+
+
+@mock.patch(
+    "agent.agent_nuclei.OUTPUT_PATH",
+    "./tests/result_nuclei_https_to_http_redirect_same_site.json",
+)
+def testAgentNuclei_whenHttpsToHttpRedirectIsSameSite_shouldReport(
+    scan_message: message.Message,
+    nuclei_agent_no_url_scope: agent_nuclei.AgentNuclei,
+    mocker: plugin.MockerFixture,
+) -> None:
+    """An https:// to http:// redirect within the same registrable domain (`example.com` to
+    `www.example.com`) is a genuine downgrade of the scanned organisation's site and must still
+    be reported: the suppression only covers a different-site redirect destination."""
+    mocker.patch("subprocess.run", return_value=None)
+    mock_report_vulnerability = mocker.patch(
+        "agent.agent_nuclei.AgentNuclei.report_vulnerability", return_value=None
+    )
+
+    nuclei_agent_no_url_scope.process(scan_message)
+
+    mock_report_vulnerability.assert_called_once()
+    assert (
+        "HTTPS to HTTP redirect Misconfiguration"
+        in mock_report_vulnerability.call_args.kwargs["entry"].title
+    )
+
+
+@pytest.mark.parametrize(
+    ("nuclei_data_dict", "expected"),
+    [
+        (
+            {
+                "template-id": "some-other-template",
+                "matched-at": "https://203.0.113.10:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://203.0.113.10:443",
+                "response": None,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://203.0.113.10:443",
+                "response": "",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://203.0.113.10:443",
+                "response": 123,
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": 123,
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https:///path",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<html></html>",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: https://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://203.0.113.10:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.other.com/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://app.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://App.Example.com/",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://app.example.com./\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com:8443/",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://app.example.com:8080/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://[2001:db8::1]:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://[2001:db8::2]/\r\n\r\n",
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://[2001:db8::1]:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://[2001:db8::1]/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://[2001:db8::1]:443",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://[2001:0db8:0:0:0:0:0:1]/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http:///path\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://./path",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://www.example.com/\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 301 Moved Permanently\r\n"
+                "Location: http://./\r\n\r\n",
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<html><head><META HTTP-EQUIV="REFRESH" '
+                'CONTENT="0; url=http://www.other.com/"></head></html>',
+            },
+            True,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<html><head><meta http-equiv="refresh" '
+                'content="0; url=http://www.example.com/"></head></html>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<html><head><meta http-equiv="refresh" '
+                'content="0; url=http://app.example.com/"></head></html>',
+            },
+            False,
+        ),
+        (
+            {
+                "template-id": agent_nuclei.HTTPS_TO_HTTP_REDIRECT_TEMPLATE_ID,
+                "matched-at": "https://app.example.com",
+                "response": "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                '<html><head><meta http-equiv="refresh" '
+                'content="0; url=https://www.example.com/"></head></html>',
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "different-template-id",
+        "missing-response",
+        "empty-response",
+        "non-string-response",
+        "missing-matched-at",
+        "empty-matched-at",
+        "non-string-matched-at",
+        "malformed-matched-at",
+        "no-redirect-destination",
+        "https-location",
+        "cross-site-ip-to-domain-location",
+        "same-registrable-domain-location",
+        "cross-domain-location",
+        "same-host-location",
+        "same-host-case-trailing-dot",
+        "same-host-different-port",
+        "cross-site-ipv6",
+        "same-host-ipv6",
+        "same-host-noncanonical-ipv6",
+        "malformed-location",
+        "dots-only-matched-at",
+        "dots-only-location",
+        "cross-domain-meta-refresh",
+        "same-registrable-domain-meta-refresh",
+        "same-host-meta-refresh",
+        "https-meta-refresh",
+    ],
+)
+def testIsHttpsToHttpRedirectCrossSiteFp_whenConservativeBranches_returnsExpected(
+    nuclei_data_dict: dict[str, Any], expected: bool
+) -> None:
+    """The predicate suppresses only an https-to-http-redirect event whose http:// redirect
+    destination belongs to a different site (a different registrable domain, or a different host
+    when either side is an IP address); a different template, missing/unparseable response or
+    target, same-site/same-host redirect or non-http location must stay reportable."""
+    assert (
+        agent_nuclei._is_https_to_http_redirect_cross_site_fp(nuclei_data_dict)
+        is expected
+    )
