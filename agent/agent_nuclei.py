@@ -261,6 +261,16 @@ CLOUDFLARE_CHALLENGE_BODY_MARKERS = (
 # directive has no any-origin host wildcard is a false positive and is suppressed.
 CSP_SCRIPT_SRC_WILDCARD_TEMPLATE_ID = "csp-script-src-wildcard"
 
+# The upstream csp-report-only-only template flags any response carrying a
+# Content-Security-Policy-Report-Only header without an enforcing Content-Security-Policy header,
+# including a redirect response. A redirect has no document content to protect, and a CSP
+# delivered on a redirect is not applied to the followed resource, so the absence of an enforcing
+# policy on the redirect itself does not show missing XSS mitigation. Such a finding is a false
+# positive and is suppressed only on redirect responses; a content response carrying only a
+# report-only policy keeps its finding reported.
+CSP_REPORT_ONLY_ONLY_TEMPLATE_ID = "csp-report-only-only"
+HTTP_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
 # The upstream missing-sri template reports any HTML response that loads an external script or
 # stylesheet without a Subresource Integrity (SRI) attribute. When a scanned host sits behind AWS
 # WAF, the WAF answers the probe with its own CAPTCHA/challenge interstitial instead of the
@@ -734,6 +744,34 @@ def _is_csp_script_src_subdomain_wildcard_fp(nuclei_data_dict: dict[str, Any]) -
     if len(sources) == 0:
         return False
     return not any(_csp_source_host(source) == "*" for source in sources)
+
+
+def _is_csp_report_only_redirect_fp(nuclei_data_dict: dict[str, Any]) -> bool:
+    """Tell whether a csp-report-only-only finding matched a redirect response.
+
+    The upstream csp-report-only-only template flags any response carrying a
+    Content-Security-Policy-Report-Only header without an enforcing Content-Security-Policy
+    header. A redirect response has no document content to protect and the policy is not
+    applied to the followed resource, so the absence of an enforcing policy on the redirect
+    does not show missing XSS mitigation. Only a redirect status response with a Location
+    header is suppressed; a content response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a csp-report-only-only false positive on a redirect response.
+    """
+    if nuclei_data_dict.get("template-id") != CSP_REPORT_ONLY_ONLY_TEMPLATE_ID:
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    status_code = _extract_status_code(response)
+    if status_code not in HTTP_REDIRECT_STATUS_CODES:
+        return False
+    location = _extract_header_value(response, "location")
+    return location is not None and location != ""
 
 
 def _is_cloudflare_challenge_response(response: str) -> bool:
@@ -1942,6 +1980,12 @@ class AgentNuclei(
                     logger.info(
                         "Skipping csp-script-src-wildcard subdomain wildcard false positive template `%s`.",
                         nuclei_data_dict.get("template-id"),
+                    )
+                    continue
+                if _is_csp_report_only_redirect_fp(nuclei_data_dict) is True:
+                    logger.info(
+                        "Skipping csp-report-only-only false positive on redirect response `%s`.",
+                        nuclei_data_dict.get("matched-at"),
                     )
                     continue
                 if _is_weak_csp_subdomain_wildcard_fp(nuclei_data_dict) is True:
