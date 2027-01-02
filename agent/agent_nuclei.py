@@ -1977,7 +1977,6 @@ def _is_https_to_http_redirect_cross_site_fp(
     return destination_host != target_host
 
 
-
 @dataclasses.dataclass
 class Target:
     name: str
