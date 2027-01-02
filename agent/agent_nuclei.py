@@ -484,6 +484,32 @@ HOTJAR_RUM_BODY_PATTERNS = (
     re.compile(r"\(function\s*\([^)]*\)\s*\{[^}]*hotjar[^}]*hjid"),
 )
 
+# The upstream fingerprinthub-web-fingerprints template runs a large set of case-insensitive
+# word matchers over the response body to fingerprint web technologies. On an opaque binary
+# payload (e.g. a 2.4 MB `application/octet-stream` data file), short markers such as `zoho`
+# match by chance inside the encoded bytes, reporting a technology that is not present. Such a
+# finding is a false positive and is suppressed when the response declares a non-textual binary
+# Content-Type; a response rendered as web content keeps its finding reported.
+FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID = "fingerprinthub-web-fingerprints"
+OPAQUE_BINARY_CONTENT_TYPES = frozenset(
+    {
+        "application/octet-stream",
+        "application/pdf",
+        "application/gzip",
+        "application/zip",
+        "application/x-tar",
+        "application/x-gzip",
+        "application/x-7z-compressed",
+        "application/x-rar-compressed",
+        "application/x-bzip2",
+        "application/x-xz",
+        "application/x-msdownload",
+        "application/java-archive",
+        "application/vnd.android.package-archive",
+        "application/wasm",
+    }
+)
+
 # Cookie names set by edge infrastructure rather than by the scanned application: Cloudflare bot
 # management, Google Cloud Load Balancer affinity and anti-abuse cookies, AWS ELB/ALB sticky
 # cookies, Akamai bot-manager cookies and load-balancer persistence/routing cookies (SERVERID).
@@ -1698,6 +1724,45 @@ def _is_hotjar_rum_detect_commented_out_fp(
     )
 
 
+def _is_fingerprinthub_web_fingerprints_binary_payload_fp(
+    nuclei_data_dict: dict[str, Any],
+) -> bool:
+    """Tell whether a FingerprintHub finding matched a non-textual binary payload.
+
+    The upstream fingerprinthub-web-fingerprints template runs a large set of case-insensitive
+    word matchers over the response body to fingerprint web technologies. On an opaque binary
+    payload (e.g. an `application/octet-stream` data file), short markers such as `zoho` match by
+    chance inside the encoded bytes, reporting a technology that is not present. The finding is
+    suppressed only when the response declares a non-textual binary Content-Type; an HTML or
+    other textual web response keeps its finding reported.
+
+    Args:
+        nuclei_data_dict: A single parsed nuclei JSON event.
+
+    Returns:
+        True when the finding is a fingerprinthub-web-fingerprints false positive on a binary
+        payload.
+    """
+    if (
+        nuclei_data_dict.get("template-id")
+        != FINGERPRINTHUB_WEB_FINGERPRINTS_TEMPLATE_ID
+    ):
+        return False
+    response = nuclei_data_dict.get("response")
+    if not isinstance(response, str) or response == "":
+        return False
+    content_type = _extract_header_value(response, "content-type")
+    if content_type is None:
+        return False
+    normalized_content_type = content_type.lower().split(";", 1)[0].strip()
+    if normalized_content_type == "image/svg+xml":
+        return False
+    return (
+        normalized_content_type in OPAQUE_BINARY_CONTENT_TYPES
+        or normalized_content_type.startswith(STATIC_MEDIA_CONTENT_TYPE_PREFIXES)
+    )
+
+
 @dataclasses.dataclass
 class Target:
     name: str
@@ -2087,6 +2152,17 @@ class AgentNuclei(
                 if _is_hotjar_rum_detect_commented_out_fp(nuclei_data_dict) is True:
                     logger.info(
                         "Skipping hotjar-rum-detect false positive on commented-out code `%s`.",
+                        nuclei_data_dict.get("matched-at"),
+                    )
+                    continue
+                if (
+                    _is_fingerprinthub_web_fingerprints_binary_payload_fp(
+                        nuclei_data_dict
+                    )
+                    is True
+                ):
+                    logger.info(
+                        "Skipping fingerprinthub-web-fingerprints false positive on binary payload `%s`.",
                         nuclei_data_dict.get("matched-at"),
                     )
                     continue
